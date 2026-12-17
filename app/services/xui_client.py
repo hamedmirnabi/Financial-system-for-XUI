@@ -1,0 +1,404 @@
+from __future__ import annotations
+
+import copy
+import json
+import time
+from dataclasses import dataclass, field
+from typing import Any
+
+import httpx
+
+from app.config import Settings, get_settings
+
+BYTES_PER_GB = 1024 * 1024 * 1024
+
+
+@dataclass
+class RemoteClient:
+    client_uuid: str
+    inbound_id: int
+    inbound_remark: str
+    email: str
+    expiry_time_ms: int
+    total_bytes: int
+    used_bytes: int
+    up_bytes: int
+    down_bytes: int
+    enable: bool
+    comment: str = ""
+    raw_client: dict[str, Any] = field(default_factory=dict)
+
+
+class XUIClientError(RuntimeError):
+    """Raised when communicating with the 3x-ui panel fails."""
+
+
+class BaseXUIClient:
+    async def test_connection(self) -> dict[str, Any]:
+        raise NotImplementedError
+
+    async def list_clients(self) -> list[RemoteClient]:
+        raise NotImplementedError
+
+    async def renew_client(
+        self,
+        inbound_id: int,
+        client_uuid: str,
+        email: str,
+        new_expiry_ms: int,
+        new_total_bytes: int,
+        reset_traffic: bool = True,
+        enable: bool = True,
+        raw_client: dict[str, Any] | None = None,
+    ) -> RemoteClient:
+        raise NotImplementedError
+
+
+class XUIClient(BaseXUIClient):
+    """Async REST client for MHSanaei/3x-ui (v2.x & v3.x).
+
+    Supports:
+    - Bearer token auth (`Authorization: Bearer <token>`)
+    - Cookie + CSRF fallback (`POST /login` + `GET /csrf-token`)
+    """
+
+    def __init__(self, settings: Settings | None = None) -> None:
+        self.settings = settings or get_settings()
+        self.base_url = self.settings.xui_base_url.rstrip("/")
+        self._cookies: httpx.Cookies = httpx.Cookies()
+        self._csrf_token: str | None = None
+
+    def _build_client(self) -> httpx.AsyncClient:
+        headers: dict[str, str] = {"Accept": "application/json"}
+        if self.settings.xui_api_token:
+            headers["Authorization"] = f"Bearer {self.settings.xui_api_token}"
+        return httpx.AsyncClient(
+            base_url=self.base_url,
+            headers=headers,
+            cookies=self._cookies,
+            verify=self.settings.xui_verify_ssl,
+            timeout=self.settings.xui_timeout_seconds,
+            follow_redirects=True,
+        )
+
+    async def _ensure_auth(self, client: httpx.AsyncClient) -> None:
+        if self.settings.xui_api_token:
+            return
+        if self._cookies:
+            return
+        if not self.settings.xui_username or not self.settings.xui_password:
+            raise XUIClientError(
+                "نه XUI_API_TOKEN و نه XUI_USERNAME/XUI_PASSWORD تنظیم نشده است."
+            )
+
+        # Try fetching CSRF token (required in 3x-ui v3.x cookie sessions)
+        headers: dict[str, str] = {}
+        try:
+            csrf_resp = await client.get("/csrf-token")
+            if csrf_resp.status_code == 200:
+                data = csrf_resp.json()
+                token = data.get("obj") or data.get("csrf_token") or data.get("token")
+                if isinstance(token, str) and token:
+                    self._csrf_token = token
+                    headers["x-csrf-token"] = token
+        except Exception:
+            pass
+
+        resp = await client.post(
+            "/login",
+            data={
+                "username": self.settings.xui_username,
+                "password": self.settings.xui_password,
+            },
+            headers=headers,
+        )
+        if resp.status_code != 200:
+            raise XUIClientError(f"ورود به 3x-ui ناموفق بود (HTTP {resp.status_code}).")
+        body = resp.json()
+        if not body.get("success", False):
+            raise XUIClientError(f"خطای ورود به 3x-ui: {body.get('msg', 'نامشخص')}")
+        self._cookies = client.cookies
+
+    async def _request(
+        self,
+        method: str,
+        path: str,
+        *,
+        json_body: dict[str, Any] | None = None,
+        retry_auth: bool = True,
+    ) -> dict[str, Any]:
+        async with self._build_client() as client:
+            await self._ensure_auth(client)
+            headers: dict[str, str] = {}
+            if not self.settings.xui_api_token and self._csrf_token and method.upper() != "GET":
+                headers["x-csrf-token"] = self._csrf_token
+
+            try:
+                resp = await client.request(method, path, json=json_body, headers=headers)
+            except httpx.HTTPError as exc:
+                raise XUIClientError(f"خطا در اتصال به 3x-ui ({self.base_url}): {exc}") from exc
+
+            if resp.status_code in (401, 403) and not self.settings.xui_api_token and retry_auth:
+                self._cookies = httpx.Cookies()
+                self._csrf_token = None
+                return await self._request(method, path, json_body=json_body, retry_auth=False)
+
+            if resp.status_code >= 400:
+                raise XUIClientError(f"پاسخ خطا از 3x-ui ({path}): HTTP {resp.status_code} - {resp.text[:250]}")
+
+            try:
+                data = resp.json()
+            except ValueError as exc:
+                raise XUIClientError(f"پاسخ نامعتبر JSON از 3x-ui ({path}).") from exc
+
+            if isinstance(data, dict) and data.get("success") is False:
+                raise XUIClientError(f"عملیات 3x-ui ناموفق بود ({path}): {data.get('msg', 'خطای نامشخص')}")
+            return data
+
+    async def test_connection(self) -> dict[str, Any]:
+        clients = await self.list_clients()
+        return {
+            "ok": True,
+            "mode": "bearer_token" if self.settings.xui_api_token else "cookie_login",
+            "base_url": self.base_url,
+            "clients_count": len(clients),
+        }
+
+    async def list_clients(self) -> list[RemoteClient]:
+        data = await self._request("GET", "/panel/api/inbounds/list")
+        inbounds = data.get("obj") or []
+        results: list[RemoteClient] = []
+
+        for inbound in inbounds:
+            inbound_id = int(inbound.get("id", 0))
+            remark = str(inbound.get("remark") or f"Inbound-{inbound_id}")
+
+            # Build clientStats map by email
+            stats_by_email: dict[str, dict[str, Any]] = {}
+            for stat in inbound.get("clientStats") or []:
+                em = str(stat.get("email") or "").strip()
+                if em:
+                    stats_by_email[em] = stat
+
+            raw_settings = inbound.get("settings") or "{}"
+            if isinstance(raw_settings, str):
+                try:
+                    settings_obj = json.loads(raw_settings)
+                except ValueError:
+                    settings_obj = {}
+            elif isinstance(raw_settings, dict):
+                settings_obj = raw_settings
+            else:
+                settings_obj = {}
+
+            for c in settings_obj.get("clients") or []:
+                email = str(c.get("email") or "").strip()
+                # VLESS/VMess use "id", Trojan/Shadowsocks use "password"
+                client_uuid = str(c.get("id") or c.get("password") or email).strip()
+                if not client_uuid or not email:
+                    continue
+
+                stat = stats_by_email.get(email, {})
+                up = int(stat.get("up", 0) or 0)
+                down = int(stat.get("down", 0) or 0)
+                total_bytes = int(c.get("totalGB", stat.get("total", 0)) or 0)
+                expiry_ms = int(c.get("expiryTime", stat.get("expiryTime", 0)) or 0)
+                enable = bool(c.get("enable", stat.get("enable", True)))
+                comment = str(c.get("comment") or "")
+
+                results.append(
+                    RemoteClient(
+                        client_uuid=client_uuid,
+                        inbound_id=inbound_id,
+                        inbound_remark=remark,
+                        email=email,
+                        expiry_time_ms=expiry_ms,
+                        total_bytes=total_bytes,
+                        used_bytes=up + down,
+                        up_bytes=up,
+                        down_bytes=down,
+                        enable=enable,
+                        comment=comment,
+                        raw_client=c,
+                    )
+                )
+        return results
+
+    async def renew_client(
+        self,
+        inbound_id: int,
+        client_uuid: str,
+        email: str,
+        new_expiry_ms: int,
+        new_total_bytes: int,
+        reset_traffic: bool = True,
+        enable: bool = True,
+        raw_client: dict[str, Any] | None = None,
+    ) -> RemoteClient:
+        # Fetch fresh client object from 3x-ui to avoid overwriting fields like flow/subId/comment
+        live_clients = await self.list_clients()
+        target = next(
+            (c for c in live_clients if c.inbound_id == inbound_id and c.client_uuid == client_uuid),
+            None,
+        )
+        base_client = copy.deepcopy(target.raw_client if target else (raw_client or {}))
+        if not base_client:
+            base_client = {"id": client_uuid, "email": email}
+
+        base_client["expiryTime"] = int(new_expiry_ms)
+        base_client["totalGB"] = int(new_total_bytes)
+        base_client["enable"] = bool(enable)
+
+        payload = {
+            "id": int(inbound_id),
+            "settings": json.dumps({"clients": [base_client]}, ensure_ascii=False),
+        }
+        await self._request("POST", f"/panel/api/inbounds/updateClient/{client_uuid}", json_body=payload)
+
+        if reset_traffic:
+            await self._request("POST", f"/panel/api/inbounds/{inbound_id}/resetClientTraffic/{email}")
+
+        return RemoteClient(
+            client_uuid=client_uuid,
+            inbound_id=inbound_id,
+            inbound_remark=target.inbound_remark if target else f"Inbound-{inbound_id}",
+            email=email,
+            expiry_time_ms=int(new_expiry_ms),
+            total_bytes=int(new_total_bytes),
+            used_bytes=0 if reset_traffic else (target.used_bytes if target else 0),
+            up_bytes=0 if reset_traffic else (target.up_bytes if target else 0),
+            down_bytes=0 if reset_traffic else (target.down_bytes if target else 0),
+            enable=bool(enable),
+            comment=str(base_client.get("comment") or ""),
+            raw_client=base_client,
+        )
+
+
+class MockXUIClient(BaseXUIClient):
+    """In-memory mock 3x-ui panel for local testing, demos, and automated tests."""
+
+    def __init__(self, initial_clients: list[RemoteClient] | None = None) -> None:
+        now_ms = int(time.time() * 1000)
+        day_ms = 86_400_000
+        self._clients: list[RemoteClient] = (
+            copy.deepcopy(initial_clients)
+            if initial_clients is not None
+            else [
+                RemoteClient(
+                    client_uuid="11111111-1111-1111-1111-111111111111",
+                    inbound_id=1,
+                    inbound_remark="VLESS-Reality-443",
+                    email="Storyo_ali",
+                    expiry_time_ms=now_ms + 3 * day_ms,
+                    total_bytes=50 * BYTES_PER_GB,
+                    used_bytes=38 * BYTES_PER_GB,
+                    up_bytes=6 * BYTES_PER_GB,
+                    down_bytes=32 * BYTES_PER_GB,
+                    enable=True,
+                    comment="مشتری ثابت",
+                    raw_client={"id": "11111111-1111-1111-1111-111111111111", "email": "Storyo_ali", "flow": "xtls-rprx-vision", "enable": True},
+                ),
+                RemoteClient(
+                    client_uuid="22222222-2222-2222-2222-222222222222",
+                    inbound_id=1,
+                    inbound_remark="VLESS-Reality-443",
+                    email="Storyo_sara",
+                    expiry_time_ms=now_ms + 18 * day_ms,
+                    total_bytes=100 * BYTES_PER_GB,
+                    used_bytes=22 * BYTES_PER_GB,
+                    up_bytes=4 * BYTES_PER_GB,
+                    down_bytes=18 * BYTES_PER_GB,
+                    enable=True,
+                    raw_client={"id": "22222222-2222-2222-2222-222222222222", "email": "Storyo_sara", "enable": True},
+                ),
+                RemoteClient(
+                    client_uuid="33333333-3333-3333-3333-333333333333",
+                    inbound_id=1,
+                    inbound_remark="VLESS-Reality-443",
+                    email="Lucifer_reza",
+                    expiry_time_ms=now_ms + 5 * day_ms,
+                    total_bytes=30 * BYTES_PER_GB,
+                    used_bytes=25 * BYTES_PER_GB,
+                    up_bytes=3 * BYTES_PER_GB,
+                    down_bytes=22 * BYTES_PER_GB,
+                    enable=True,
+                    raw_client={"id": "33333333-3333-3333-3333-333333333333", "email": "Lucifer_reza", "enable": True},
+                ),
+                RemoteClient(
+                    client_uuid="44444444-4444-4444-4444-444444444444",
+                    inbound_id=2,
+                    inbound_remark="Trojan-WS",
+                    email="AI_dev01",
+                    expiry_time_ms=now_ms + 25 * day_ms,
+                    total_bytes=0,
+                    used_bytes=45 * BYTES_PER_GB,
+                    up_bytes=5 * BYTES_PER_GB,
+                    down_bytes=40 * BYTES_PER_GB,
+                    enable=True,
+                    raw_client={"id": "44444444-4444-4444-4444-444444444444", "email": "AI_dev01", "enable": True},
+                ),
+                RemoteClient(
+                    client_uuid="55555555-5555-5555-5555-555555555555",
+                    inbound_id=1,
+                    inbound_remark="VLESS-Reality-443",
+                    email="Free_test1",
+                    expiry_time_ms=now_ms + 2 * day_ms,
+                    total_bytes=5 * BYTES_PER_GB,
+                    used_bytes=1 * BYTES_PER_GB,
+                    up_bytes=0,
+                    down_bytes=1 * BYTES_PER_GB,
+                    enable=True,
+                    raw_client={"id": "55555555-5555-5555-5555-555555555555", "email": "Free_test1", "enable": True},
+                ),
+            ]
+        )
+
+    async def test_connection(self) -> dict[str, Any]:
+        return {
+            "ok": True,
+            "mode": "mock",
+            "base_url": "mock://3x-ui",
+            "clients_count": len(self._clients),
+        }
+
+    async def list_clients(self) -> list[RemoteClient]:
+        return copy.deepcopy(self._clients)
+
+    async def renew_client(
+        self,
+        inbound_id: int,
+        client_uuid: str,
+        email: str,
+        new_expiry_ms: int,
+        new_total_bytes: int,
+        reset_traffic: bool = True,
+        enable: bool = True,
+        raw_client: dict[str, Any] | None = None,
+    ) -> RemoteClient:
+        for client in self._clients:
+            if client.inbound_id == inbound_id and client.client_uuid == client_uuid:
+                client.expiry_time_ms = int(new_expiry_ms)
+                client.total_bytes = int(new_total_bytes)
+                client.enable = bool(enable)
+                if reset_traffic:
+                    client.used_bytes = 0
+                    client.up_bytes = 0
+                    client.down_bytes = 0
+                client.raw_client["expiryTime"] = int(new_expiry_ms)
+                client.raw_client["totalGB"] = int(new_total_bytes)
+                client.raw_client["enable"] = bool(enable)
+                return copy.deepcopy(client)
+        raise XUIClientError(f"کاربر {email} در حالت Mock یافت نشد.")
+
+
+_mock_singleton: MockXUIClient | None = None
+
+
+def get_xui_client(settings: Settings | None = None) -> BaseXUIClient:
+    global _mock_singleton
+    cfg = settings or get_settings()
+    if cfg.xui_mock_mode:
+        if _mock_singleton is None:
+            _mock_singleton = MockXUIClient()
+        return _mock_singleton
+    return XUIClient(cfg)

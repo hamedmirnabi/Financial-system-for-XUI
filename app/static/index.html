@@ -1,0 +1,434 @@
+<!DOCTYPE html>
+<html lang="fa" dir="rtl">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>xui-billing | سیستم مالی و تمدید 3x-ui</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Vazirmatn:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.7/dist/chart.umd.min.js"></script>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <!-- Login View -->
+  <div id="login-view" class="login-wrapper">
+    <div class="login-card">
+      <div class="brand-logo">
+        <div class="logo-dot"></div>
+        <div>
+          <h1>xui-billing</h1>
+          <p>مدیریت مالی، تمدید تک‌کلیکی و رصد خودکار 3x-ui</p>
+        </div>
+      </div>
+      <form id="login-form">
+        <div class="form-group">
+          <label for="login-username">نام کاربری</label>
+          <input id="login-username" type="text" required autocomplete="username" placeholder="admin" />
+        </div>
+        <div class="form-group">
+          <label for="login-password">رمز عبور</label>
+          <input id="login-password" type="password" required autocomplete="current-password" placeholder="••••••••" />
+        </div>
+        <div id="login-error" class="alert-error hidden"></div>
+        <button type="submit" class="btn btn-primary btn-full">ورود به داشبورد</button>
+      </form>
+    </div>
+  </div>
+
+  <!-- Main App Shell -->
+  <div id="app-shell" class="app-shell hidden">
+    <aside class="sidebar">
+      <div class="sidebar-header">
+        <div class="logo-dot"></div>
+        <div>
+          <div class="sidebar-title">xui-billing</div>
+          <div class="sidebar-sub" id="sidebar-mode-badge">متصل به 3x-ui</div>
+        </div>
+      </div>
+
+      <nav class="sidebar-nav">
+        <button class="nav-item active" data-tab="dashboard">
+          <span>داشبورد مالی</span>
+        </button>
+        <button class="nav-item" data-tab="clients">
+          <span>کاربران و تمدید سریع</span>
+        </button>
+        <button class="nav-item" data-tab="pending">
+          <span>نیاز به تأیید</span>
+          <span id="pending-badge" class="badge badge-warn hidden">0</span>
+        </button>
+        <button class="nav-item" data-tab="transactions">
+          <span>تراکنش‌ها و تسویه‌حساب</span>
+        </button>
+        <button class="nav-item" data-tab="plans">
+          <span>پلن‌ها و گروه‌ها</span>
+        </button>
+        <button class="nav-item" data-tab="settings">
+          <span>همگام‌سازی و تنظیمات</span>
+        </button>
+      </nav>
+
+      <div class="sidebar-footer">
+        <button id="btn-quick-sync" class="btn btn-secondary btn-full">همگام‌سازی فوری</button>
+        <button id="btn-logout" class="btn btn-ghost btn-full">خروج</button>
+      </div>
+    </aside>
+
+    <main class="main-content">
+      <header class="topbar">
+        <h2 id="page-title">داشبورد مالی</h2>
+        <div class="topbar-meta">
+          <span id="last-sync-pill" class="pill">آخرین همگام‌سازی: —</span>
+          <span id="admin-name-pill" class="pill pill-accent">admin</span>
+        </div>
+      </header>
+
+      <div id="toast-container" class="toast-container"></div>
+
+      <!-- TAB: Dashboard -->
+      <section id="tab-dashboard" class="tab-panel active">
+        <div class="kpi-grid">
+          <div class="kpi-card">
+            <div class="kpi-label">درآمد امروز</div>
+            <div class="kpi-value" id="kpi-today">—</div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-label">درآمد این ماه</div>
+            <div class="kpi-value" id="kpi-month">—</div>
+            <div class="kpi-sub" id="kpi-growth">—</div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-label">درآمد ماه قبل</div>
+            <div class="kpi-value" id="kpi-prev-month">—</div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-label">مانده تسویه‌نشده گروه‌ها</div>
+            <div class="kpi-value text-warn" id="kpi-balance">—</div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-label">تخمین تمدیدهای پیشِ‌رو (۱۴ روز)</div>
+            <div class="kpi-value text-info" id="kpi-forecast">—</div>
+            <div class="kpi-sub" id="kpi-expiring-count">—</div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-label">کل کاربران / در انتظار تأیید</div>
+            <div class="kpi-value" id="kpi-clients-pending">—</div>
+          </div>
+        </div>
+
+        <div class="grid-2">
+          <div class="card">
+            <div class="card-header">
+              <h3>نمودار درآمد ماهانه (۶ ماه اخیر)</h3>
+            </div>
+            <div class="chart-box">
+              <canvas id="monthly-chart"></canvas>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <h3>درآمد و تسویه‌حساب گروه‌ها / نمایندگان</h3>
+            </div>
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>گروه</th>
+                    <th>کاربران</th>
+                    <th>کل درآمد</th>
+                    <th>تسویه‌شده</th>
+                    <th>مانده بدهی</th>
+                    <th>عملیات</th>
+                  </tr>
+                </thead>
+                <tbody id="groups-breakdown-body"></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+
+        <div class="card mt-16">
+          <div class="card-header">
+            <h3>کاربران نزدیک به انقضا (۱۴ روز آینده)</h3>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>کاربر (Email)</th>
+                  <th>گروه</th>
+                  <th>مانده (روز)</th>
+                  <th>مصرف / کل (GB)</th>
+                  <th>پلن تخمینی</th>
+                  <th>مبلغ تخمینی</th>
+                  <th>عملیات</th>
+                </tr>
+              </thead>
+              <tbody id="expiring-clients-body"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB: Clients -->
+      <section id="tab-clients" class="tab-panel">
+        <div class="toolbar">
+          <input id="client-search" type="text" placeholder="جستجوی ایمیل، گروه یا اینباند..." />
+          <select id="client-group-filter"><option value="">همه گروه‌ها</option></select>
+          <select id="client-status-filter">
+            <option value="all">همه وضعیت‌ها</option>
+            <option value="active">فعال</option>
+            <option value="expiring">نزدیک به انقضا (≤ ۷ روز)</option>
+            <option value="expired">منقضی / اتمام حجم</option>
+            <option value="disabled">غیرفعال</option>
+          </select>
+          <button id="btn-refresh-clients" class="btn btn-secondary">بروزرسانی</button>
+        </div>
+
+        <div class="card">
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>کاربر (Email)</th>
+                  <th>گروه</th>
+                  <th>اینباند</th>
+                  <th>مانده (روز)</th>
+                  <th>مصرف / کل</th>
+                  <th>وضعیت</th>
+                  <th>تمدید سریع</th>
+                </tr>
+              </thead>
+              <tbody id="clients-table-body"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB: Pending Review -->
+      <section id="tab-pending" class="tab-panel">
+        <div class="card">
+          <div class="card-header">
+            <h3>تغییرات دستی نیازمند تأیید</h3>
+            <span class="muted">تغییراتی که با هیچ پلن ثابتی منطبق نبودند (مثل روزهای هدیه یا اکانت تست)</span>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>تاریخ</th>
+                  <th>کاربر</th>
+                  <th>گروه</th>
+                  <th>نوع رویداد</th>
+                  <th>تغییر روز</th>
+                  <th>حجم هدف (GB)</th>
+                  <th>توضیح سیستم</th>
+                  <th>تصمیم</th>
+                </tr>
+              </thead>
+              <tbody id="pending-table-body"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB: Transactions & Settlements -->
+      <section id="tab-transactions" class="tab-panel">
+        <div class="toolbar">
+          <input id="tx-search" type="text" placeholder="جستجو در ایمیل، پلن یا توضیحات..." />
+          <select id="tx-group-filter"><option value="">همه گروه‌ها</option></select>
+          <select id="tx-payment-filter">
+            <option value="">همه وضعیت‌های پرداخت</option>
+            <option value="paid">پرداخت‌شده</option>
+            <option value="unpaid">پرداخت‌نشده</option>
+            <option value="free">رایگان</option>
+          </select>
+          <button id="btn-manual-tx" class="btn btn-primary">+ تراکنش دستی</button>
+          <button id="btn-export-xlsx" class="btn btn-secondary">خروجی Excel</button>
+          <button id="btn-export-csv" class="btn btn-secondary">خروجی CSV</button>
+        </div>
+
+        <div class="card">
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>#</th>
+                  <th>تاریخ</th>
+                  <th>کاربر</th>
+                  <th>گروه</th>
+                  <th>پلن</th>
+                  <th>منبع</th>
+                  <th>مبلغ</th>
+                  <th>پرداخت</th>
+                  <th>وضعیت</th>
+                  <th>عملیات</th>
+                </tr>
+              </thead>
+              <tbody id="tx-table-body"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="card mt-16">
+          <div class="card-header">
+            <h3>تاریخچه تسویه‌حساب با گروه‌ها / نمایندگان</h3>
+            <button id="btn-open-settlement" class="btn btn-primary btn-sm">+ ثبت تسویه‌حساب</button>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>#</th>
+                  <th>تاریخ</th>
+                  <th>گروه / نماینده</th>
+                  <th>مبلغ تسویه</th>
+                  <th>توضیحات</th>
+                  <th>حذف</th>
+                </tr>
+              </thead>
+              <tbody id="settlements-table-body"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB: Plans & Groups -->
+      <section id="tab-plans" class="tab-panel">
+        <div class="grid-2">
+          <div class="card">
+            <div class="card-header">
+              <h3>پلن‌های ثابت (عمومی و اختصاصی گروه)</h3>
+              <button id="btn-new-plan" class="btn btn-primary btn-sm">+ پلن جدید</button>
+            </div>
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>نام پلن</th>
+                    <th>گروه</th>
+                    <th>مدت / حجم</th>
+                    <th>قیمت</th>
+                    <th>عملیات</th>
+                  </tr>
+                </thead>
+                <tbody id="plans-table-body"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <h3>قوانین تشخیص گروه از Email</h3>
+              <button id="btn-new-group" class="btn btn-primary btn-sm">+ گروه جدید</button>
+            </div>
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>نام گروه</th>
+                    <th>نوع / الگو</th>
+                    <th>معاف از درآمد</th>
+                    <th>اولویت</th>
+                    <th>عملیات</th>
+                  </tr>
+                </thead>
+                <tbody id="groups-table-body"></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB: Settings & Sync -->
+      <section id="tab-settings" class="tab-panel">
+        <div class="grid-2">
+          <div class="card">
+            <div class="card-header">
+              <h3>تنظیمات همگام‌سازی خودکار (Auto-Sync)</h3>
+            </div>
+            <div class="form-body">
+              <div class="info-row">
+                <span>آدرس پنل 3x-ui:</span>
+                <strong id="cfg-xui-url" dir="ltr">—</strong>
+              </div>
+              <div class="info-row">
+                <span>حالت احراز هویت 3x-ui:</span>
+                <strong id="cfg-auth-mode">—</strong>
+              </div>
+              <div class="form-group mt-12">
+                <label class="checkbox-row">
+                  <input id="cfg-sync-enabled" type="checkbox" />
+                  <span>فعال بودن رصد خودکار API</span>
+                </label>
+              </div>
+              <div class="form-group">
+                <label for="cfg-sync-interval">بازه رصد (ثانیه، حداقل ۳۰)</label>
+                <input id="cfg-sync-interval" type="number" min="30" max="3600" value="120" />
+              </div>
+              <div class="btn-row">
+                <button id="btn-save-sync-cfg" class="btn btn-primary">ذخیره تنظیمات</button>
+                <button id="btn-test-xui" class="btn btn-secondary">تست اتصال به 3x-ui</button>
+                <button id="btn-run-sync-now" class="btn btn-secondary">اجرای همگام‌سازی</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <h3>تغییر رمز عبور ادمین</h3>
+            </div>
+            <form id="change-password-form" class="form-body">
+              <div class="form-group">
+                <label for="cur-pass">رمز عبور فعلی</label>
+                <input id="cur-pass" type="password" required />
+              </div>
+              <div class="form-group">
+                <label for="new-pass">رمز عبور جدید (حداقل ۶ کاراکتر)</label>
+                <input id="new-pass" type="password" minlength="6" required />
+              </div>
+              <button type="submit" class="btn btn-primary">به‌روزرسانی رمز عبور</button>
+            </form>
+          </div>
+        </div>
+
+        <div class="card mt-16">
+          <div class="card-header">
+            <h3>لاگ‌های اخیر همگام‌سازی</h3>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>زمان</th>
+                  <th>وضعیت</th>
+                  <th>کاربران بررسی‌شده</th>
+                  <th>رویدادها</th>
+                  <th>نیاز به تأیید</th>
+                  <th>خطا</th>
+                </tr>
+              </thead>
+              <tbody id="sync-logs-body"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- Generic Modal -->
+  <div id="modal-backdrop" class="modal-backdrop hidden">
+    <div class="modal-box">
+      <div class="modal-header">
+        <h3 id="modal-title">عنوان</h3>
+        <button id="modal-close" class="btn-icon">✕</button>
+      </div>
+      <div id="modal-body" class="modal-body"></div>
+    </div>
+  </div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

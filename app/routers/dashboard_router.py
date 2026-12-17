@@ -1,0 +1,216 @@
+from __future__ import annotations
+
+import time
+from collections import defaultdict
+from datetime import datetime, timedelta, timezone
+
+from fastapi import APIRouter, Depends, Query
+from sqlalchemy.orm import Session
+
+from app.auth import get_current_admin
+from app.config import get_settings
+from app.database import get_db
+from app.models import AdminUser, ClientSnapshot, GroupRule, Plan, Settlement, SyncLog, Transaction
+from app.services.sync_engine import MS_PER_DAY, match_plan
+from app.services.xui_client import BYTES_PER_GB
+
+router = APIRouter(prefix="/api/dashboard", tags=["dashboard"])
+
+
+def _start_of_month(dt: datetime) -> datetime:
+    return dt.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+
+
+def _prev_month_bounds(now: datetime) -> tuple[datetime, datetime]:
+    cur_start = _start_of_month(now)
+    prev_end = cur_start
+    prev_start = (cur_start - timedelta(days=1)).replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+    return prev_start, prev_end
+
+
+def _ensure_utc(dt: datetime) -> datetime:
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc)
+
+
+@router.get("/summary")
+def get_dashboard_summary(
+    forecast_days: int = Query(default=14, ge=1, le=90),
+    _admin: AdminUser = Depends(get_current_admin),
+    db: Session = Depends(get_db),
+) -> dict:
+    settings = get_settings()
+    now = datetime.now(timezone.utc)
+    today_start = now.replace(hour=0, minute=0, second=0, microsecond=0)
+    month_start = _start_of_month(now)
+    prev_month_start, prev_month_end = _prev_month_bounds(now)
+
+    confirmed_txs = (
+        db.query(Transaction)
+        .filter(Transaction.review_status == "confirmed", Transaction.payment_status != "free")
+        .all()
+    )
+    pending_count = db.query(Transaction).filter(Transaction.review_status == "pending_review").count()
+
+    today_revenue = 0.0
+    this_month_revenue = 0.0
+    prev_month_revenue = 0.0
+    total_revenue = 0.0
+    total_unpaid_tx = 0.0
+
+    # Last 6 months series
+    monthly_map: dict[str, float] = {}
+    cursor = month_start
+    month_keys: list[str] = []
+    for _ in range(6):
+        key = cursor.strftime("%Y-%m")
+        monthly_map[key] = 0.0
+        month_keys.append(key)
+        cursor = (cursor - timedelta(days=1)).replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+    month_keys.reverse()
+
+    group_revenue: dict[str, float] = defaultdict(float)
+    group_tx_count: dict[str, int] = defaultdict(int)
+    group_unpaid_tx: dict[str, float] = defaultdict(float)
+
+    for tx in confirmed_txs:
+        tx_dt = _ensure_utc(tx.created_at)
+        amt = float(tx.amount or 0.0)
+        total_revenue += amt
+        if tx.payment_status == "unpaid":
+            total_unpaid_tx += amt
+            group_unpaid_tx[tx.group_name] += amt
+
+        if tx_dt >= today_start:
+            today_revenue += amt
+        if tx_dt >= month_start:
+            this_month_revenue += amt
+        elif prev_month_start <= tx_dt < prev_month_end:
+            prev_month_revenue += amt
+
+        mkey = tx_dt.strftime("%Y-%m")
+        if mkey in monthly_map:
+            monthly_map[mkey] += amt
+
+        group_revenue[tx.group_name] += amt
+        group_tx_count[tx.group_name] += 1
+
+    # Settlements by group
+    settlements = db.query(Settlement).all()
+    group_settled: dict[str, float] = defaultdict(float)
+    for st in settlements:
+        group_settled[st.group_name] += float(st.amount or 0.0)
+
+    # Group client counts & free flags
+    rules = {r.name: r for r in db.query(GroupRule).all()}
+    snapshots = db.query(ClientSnapshot).all()
+    group_clients: dict[str, int] = defaultdict(int)
+    for snap in snapshots:
+        group_clients[snap.group_name] += 1
+
+    all_group_names = sorted(
+        set(group_revenue.keys()) | set(group_settled.keys()) | set(group_clients.keys()) | set(rules.keys())
+    )
+    groups_breakdown = []
+    total_outstanding_balance = 0.0
+    for gname in all_group_names:
+        rev = round(group_revenue.get(gname, 0.0), 2)
+        settled = round(group_settled.get(gname, 0.0), 2)
+        balance = round(max(rev - settled, 0.0), 2)
+        rule = rules.get(gname)
+        is_free = rule.is_free if rule else False
+        if not is_free:
+            total_outstanding_balance += balance
+        groups_breakdown.append(
+            {
+                "group_name": gname,
+                "is_free": is_free,
+                "clients_count": group_clients.get(gname, 0),
+                "transactions_count": group_tx_count.get(gname, 0),
+                "total_revenue": rev,
+                "unpaid_transactions": round(group_unpaid_tx.get(gname, 0.0), 2),
+                "settled_amount": settled,
+                "outstanding_balance": balance,
+            }
+        )
+
+    # Expiring soon clients & estimated renewal revenue
+    plans = db.query(Plan).filter(Plan.is_active.is_(True)).all()
+    now_ms = int(time.time() * 1000)
+    horizon_ms = now_ms + forecast_days * MS_PER_DAY
+    expiring_clients = []
+    estimated_renewal_revenue = 0.0
+
+    for snap in snapshots:
+        if not snap.enable or snap.expiry_time_ms <= 0:
+            continue
+        if now_ms - 3 * MS_PER_DAY <= snap.expiry_time_ms <= horizon_ms:
+            days_left = round((snap.expiry_time_ms - now_ms) / MS_PER_DAY, 1)
+            rule = rules.get(snap.group_name)
+            is_free = rule.is_free if rule else False
+            total_gb = round(snap.total_bytes / BYTES_PER_GB, 2) if snap.total_bytes > 0 else 0.0
+            est_price = 0.0
+            est_plan_name = "—"
+            if not is_free:
+                matched = match_plan(plans, rule.id if rule else None, 30.0, total_gb)
+                if matched:
+                    est_price = matched.price
+                    est_plan_name = matched.name
+                    estimated_renewal_revenue += est_price
+
+            expiring_clients.append(
+                {
+                    "client_uuid": snap.client_uuid,
+                    "inbound_id": snap.inbound_id,
+                    "email": snap.email,
+                    "group_name": snap.group_name,
+                    "expiry_time_ms": snap.expiry_time_ms,
+                    "days_remaining": days_left,
+                    "total_gb": total_gb,
+                    "used_gb": round(snap.used_bytes / BYTES_PER_GB, 2),
+                    "estimated_plan": est_plan_name,
+                    "estimated_price": est_price,
+                }
+            )
+
+    expiring_clients.sort(key=lambda x: x["days_remaining"])
+
+    growth_pct = 0.0
+    if prev_month_revenue > 0:
+        growth_pct = round(((this_month_revenue - prev_month_revenue) / prev_month_revenue) * 100, 1)
+    elif this_month_revenue > 0:
+        growth_pct = 100.0
+
+    last_sync = db.query(SyncLog).order_by(SyncLog.id.desc()).first()
+
+    return {
+        "currency": settings.default_currency,
+        "kpis": {
+            "today_revenue": round(today_revenue, 2),
+            "this_month_revenue": round(this_month_revenue, 2),
+            "prev_month_revenue": round(prev_month_revenue, 2),
+            "month_growth_pct": growth_pct,
+            "total_revenue": round(total_revenue, 2),
+            "total_unpaid_transactions": round(total_unpaid_tx, 2),
+            "total_outstanding_balance": round(total_outstanding_balance, 2),
+            "pending_review_count": pending_count,
+            "total_clients": len(snapshots),
+            "expiring_soon_count": len(expiring_clients),
+            "estimated_renewal_revenue": round(estimated_renewal_revenue, 2),
+        },
+        "monthly_series": [
+            {"month": m, "revenue": round(monthly_map[m], 2)} for m in month_keys
+        ],
+        "groups_breakdown": groups_breakdown,
+        "expiring_clients": expiring_clients[:50],
+        "last_sync": {
+            "status": last_sync.status,
+            "finished_at": last_sync.finished_at,
+            "clients_scanned": last_sync.clients_scanned,
+            "events_detected": last_sync.events_detected,
+            "error_message": last_sync.error_message,
+        }
+        if last_sync
+        else None,
+    }
