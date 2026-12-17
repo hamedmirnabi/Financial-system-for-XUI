@@ -294,6 +294,25 @@ async def test_multi_inbound_deduplication_and_single_billing(client: TestClient
         assert len(expiries) == 1
         sync3 = client.post("/api/sync/run", headers=headers).json()
         assert sync3["events_detected"] == 0
+
+        # Remove 1 of the 3 inbounds -> inbound_count should drop from 3 to 2
+        mock_xui._clients = [
+            c for c in mock_xui._clients
+            if not (c.email == "Storyo_multiuser" and c.inbound_remark == "usNewYork")
+        ]
+        client.post("/api/sync/run", headers=headers)
+        after_inbound_del = client.get("/api/clients?search=Storyo_multiuser", headers=headers).json()
+        assert len(after_inbound_del) == 1
+        assert after_inbound_del[0]["inbound_count"] == 2
+
+        # Delete the user completely from 3x-ui -> must disappear from /api/clients, but keep transactions
+        mock_xui._clients = [c for c in mock_xui._clients if c.email != "Storyo_multiuser"]
+        client.post("/api/sync/run", headers=headers)
+        after_user_del = client.get("/api/clients?search=Storyo_multiuser", headers=headers).json()
+        assert len(after_user_del) == 0
+
+        txs_preserved = client.get("/api/transactions?search=Storyo_multiuser", headers=headers).json()
+        assert len(txs_preserved) == 2
     finally:
         mock_xui._clients = [c for c in mock_xui._clients if c.email != "Storyo_multiuser"]
 

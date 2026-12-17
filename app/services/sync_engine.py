@@ -310,6 +310,13 @@ async def run_sync_cycle(db: Session, xui_client: BaseXUIClient) -> SyncLog:
                 key = (remote.inbound_id, remote.client_uuid)
                 _upsert_snapshot(db, snap_map.get(key), remote, group_match, now_dt)
 
+        # Prune stale snapshots for clients/inbounds deleted from 3x-ui
+        # (Historical Transaction rows are preserved for financial integrity)
+        seen_keys = {(r.inbound_id, r.client_uuid) for r in remote_clients}
+        for old_key, old_snap in snap_map.items():
+            if old_key not in seen_keys:
+                db.delete(old_snap)
+
         log.finished_at = datetime.now(timezone.utc)
         log.status = "baseline" if is_baseline else "success"
         log.clients_scanned = len(remote_by_email)
