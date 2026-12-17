@@ -1,6 +1,9 @@
 services:
   xui-billing:
-    build: .
+    build:
+      context: .
+      args:
+        PIP_INDEX_URL: ${PIP_INDEX_URL:-https://pypi.org/simple}
     container_name: xui-billing
     restart: unless-stopped
     env_file:
