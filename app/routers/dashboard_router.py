@@ -102,12 +102,18 @@ def get_dashboard_summary(
     for st in settlements:
         group_settled[st.group_name] += float(st.amount or 0.0)
 
-    # Group client counts & free flags
+    # Group client counts & free flags (deduplicated by unique email)
+    from app.services.sync_engine import _aggregate_expiry_ms, normalize_email
+
     rules = {r.name: r for r in db.query(GroupRule).all()}
     snapshots = db.query(ClientSnapshot).all()
-    group_clients: dict[str, int] = defaultdict(int)
+    snaps_by_email: dict[str, list[ClientSnapshot]] = defaultdict(list)
     for snap in snapshots:
-        group_clients[snap.group_name] += 1
+        snaps_by_email[normalize_email(snap.email)].append(snap)
+
+    group_clients: dict[str, int] = defaultdict(int)
+    for group_snaps in snaps_by_email.values():
+        group_clients[group_snaps[0].group_name] += 1
 
     all_group_names = sorted(
         set(group_revenue.keys()) | set(group_settled.keys()) | set(group_clients.keys()) | set(rules.keys())
@@ -135,21 +141,27 @@ def get_dashboard_summary(
             }
         )
 
-    # Expiring soon clients & estimated renewal revenue
+    # Expiring soon clients & estimated renewal revenue (unique users)
     plans = db.query(Plan).filter(Plan.is_active.is_(True)).all()
     now_ms = int(time.time() * 1000)
     horizon_ms = now_ms + forecast_days * MS_PER_DAY
     expiring_clients = []
     estimated_renewal_revenue = 0.0
 
-    for snap in snapshots:
-        if not snap.enable or snap.expiry_time_ms <= 0:
+    for group_snaps in snaps_by_email.values():
+        primary = sorted(group_snaps, key=lambda s: (s.inbound_id, s.id))[0]
+        if not any(s.enable for s in group_snaps):
             continue
-        if now_ms - 3 * MS_PER_DAY <= snap.expiry_time_ms <= horizon_ms:
-            days_left = round((snap.expiry_time_ms - now_ms) / MS_PER_DAY, 1)
-            rule = rules.get(snap.group_name)
+        expiry_ms = _aggregate_expiry_ms([s.expiry_time_ms for s in group_snaps])
+        if expiry_ms <= 0:
+            continue
+        if now_ms - 3 * MS_PER_DAY <= expiry_ms <= horizon_ms:
+            days_left = round((expiry_ms - now_ms) / MS_PER_DAY, 1)
+            rule = rules.get(primary.group_name)
             is_free = rule.is_free if rule else False
-            total_gb = round(snap.total_bytes / BYTES_PER_GB, 2) if snap.total_bytes > 0 else 0.0
+            total_bytes = max((s.total_bytes for s in group_snaps), default=0)
+            used_bytes = max((s.used_bytes for s in group_snaps), default=0)
+            total_gb = round(total_bytes / BYTES_PER_GB, 2) if total_bytes > 0 else 0.0
             est_price = 0.0
             est_plan_name = "—"
             if not is_free:
@@ -161,14 +173,15 @@ def get_dashboard_summary(
 
             expiring_clients.append(
                 {
-                    "client_uuid": snap.client_uuid,
-                    "inbound_id": snap.inbound_id,
-                    "email": snap.email,
-                    "group_name": snap.group_name,
-                    "expiry_time_ms": snap.expiry_time_ms,
+                    "client_uuid": primary.client_uuid,
+                    "inbound_id": primary.inbound_id,
+                    "inbound_count": len({s.inbound_id for s in group_snaps}),
+                    "email": primary.email,
+                    "group_name": primary.group_name,
+                    "expiry_time_ms": expiry_ms,
                     "days_remaining": days_left,
                     "total_gb": total_gb,
-                    "used_gb": round(snap.used_bytes / BYTES_PER_GB, 2),
+                    "used_gb": round(used_bytes / BYTES_PER_GB, 2),
                     "estimated_plan": est_plan_name,
                     "estimated_price": est_price,
                 }
@@ -195,7 +208,7 @@ def get_dashboard_summary(
             "total_unpaid_transactions": round(total_unpaid_tx, 2),
             "total_outstanding_balance": round(total_outstanding_balance, 2),
             "pending_review_count": pending_count,
-            "total_clients": len(snapshots),
+            "total_clients": len(snaps_by_email),
             "expiring_soon_count": len(expiring_clients),
             "estimated_renewal_revenue": round(estimated_renewal_revenue, 2),
         },

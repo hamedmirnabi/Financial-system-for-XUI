@@ -105,6 +105,8 @@ class ClientOut(BaseModel):
     client_uuid: str
     inbound_id: int
     inbound_remark: str
+    inbounds: list[str] = []
+    inbound_count: int = 1
     email: str
     group_name: str
     expiry_time_ms: int

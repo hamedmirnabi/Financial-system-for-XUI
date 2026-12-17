@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import time
+from collections import defaultdict
 from datetime import datetime, timezone
 from sqlalchemy.orm import Session
 
@@ -14,6 +15,28 @@ MS_PER_DAY = 86_400_000
 MIN_EXPIRY_INCREASE_MS = 12 * 3600 * 1000  # 12 hours threshold to ignore minor edits
 MIN_TRAFFIC_RESET_BYTES = 100 * 1024 * 1024  # 100 MB
 MIN_TOPUP_BYTES = 512 * 1024 * 1024  # 0.5 GB
+
+
+def normalize_email(email: str) -> str:
+    return (email or "").strip().lower()
+
+
+def _aggregate_expiry_ms(values: list[int]) -> int:
+    if not values:
+        return 0
+    if any(v == 0 for v in values):
+        # If all are 0 -> unlimited; otherwise prefer max positive expiry
+        positives = [v for v in values if v > 0]
+        if positives:
+            return max(positives)
+        negatives = [v for v in values if v < 0]
+        if negatives:
+            return min(negatives)  # largest magnitude negative duration
+        return 0
+    positives = [v for v in values if v > 0]
+    if positives:
+        return max(positives)
+    return min(values)
 
 
 def _compute_duration_days_for_new_client(expiry_time_ms: int, now_ms: int) -> float:
@@ -30,7 +53,6 @@ def _compute_renewal_delta_days(old_expiry_ms: int, new_expiry_ms: int, now_ms: 
     if new_expiry_ms == old_expiry_ms:
         return 0.0
     if new_expiry_ms < 0:
-        # Reset to a new relative "after first use" duration
         if old_expiry_ms < 0 and abs(new_expiry_ms) > abs(old_expiry_ms):
             return round((abs(new_expiry_ms) - abs(old_expiry_ms)) / MS_PER_DAY, 2)
         if old_expiry_ms >= 0:
@@ -63,7 +85,6 @@ def match_plan(
 
         for plan in candidate_pool:
             days_ok = abs(delta_days - plan.duration_days) <= plan.tolerance_days
-            # traffic_gb == 0 means unlimited
             if plan.traffic_gb == 0:
                 gb_ok = target_total_gb == 0
                 gb_diff = 0.0 if gb_ok else 9999.0
@@ -128,7 +149,13 @@ def _upsert_snapshot(
 
 
 async def run_sync_cycle(db: Session, xui_client: BaseXUIClient) -> SyncLog:
-    """Execute one full Auto-Sync cycle against 3x-ui."""
+    """Execute one full Auto-Sync cycle against 3x-ui.
+
+    Multi-inbound clients sharing the same `email` are aggregated into a single
+    logical user for billing & change detection so renewals across N inbounds
+    create exactly ONE transaction, while every `(inbound_id, client_uuid)`
+    snapshot is still persisted for 1-click renewal across all inbounds.
+    """
     settings = get_settings()
     started_at = datetime.now(timezone.utc)
     log = SyncLog(started_at=started_at, status="running")
@@ -148,130 +175,144 @@ async def run_sync_cycle(db: Session, xui_client: BaseXUIClient) -> SyncLog:
         snap_map: dict[tuple[int, str], ClientSnapshot] = {
             (s.inbound_id, s.client_uuid): s for s in snapshots
         }
+        old_by_email: dict[str, list[ClientSnapshot]] = defaultdict(list)
+        for s in snapshots:
+            old_by_email[normalize_email(s.email)].append(s)
+
+        remote_by_email: dict[str, list[RemoteClient]] = defaultdict(list)
+        for r in remote_clients:
+            remote_by_email[normalize_email(r.email)].append(r)
 
         events_detected = 0
         pending_created = 0
 
-        for remote in remote_clients:
-            key = (remote.inbound_id, remote.client_uuid)
-            old_snap = snap_map.get(key)
-            group_match = match_email_to_group(remote.email, rules)
+        for norm_email, remote_group in remote_by_email.items():
+            primary = remote_group[0]
+            group_match = match_email_to_group(primary.email, rules)
 
-            if is_baseline:
-                _upsert_snapshot(db, old_snap, remote, group_match, now_dt)
-                continue
+            if not is_baseline:
+                old_group = old_by_email.get(norm_email)
+                new_expiry_ms = _aggregate_expiry_ms([r.expiry_time_ms for r in remote_group])
+                new_total_bytes = max((r.total_bytes for r in remote_group), default=0)
+                new_used_bytes = max((r.used_bytes for r in remote_group), default=0)
+                target_total_gb = round(new_total_bytes / BYTES_PER_GB, 2) if new_total_bytes > 0 else 0.0
 
-            event_type: str | None = None
-            delta_days = 0.0
-            delta_gb = 0.0
-            target_total_gb = round(remote.total_bytes / BYTES_PER_GB, 2) if remote.total_bytes > 0 else 0.0
+                event_type: str | None = None
+                delta_days = 0.0
+                delta_gb = 0.0
 
-            if old_snap is None:
-                event_type = "new_client"
-                delta_days = _compute_duration_days_for_new_client(remote.expiry_time_ms, now_ms)
-                delta_gb = target_total_gb
-            else:
-                # 1. Check expiry increase
-                exp_delta = _compute_renewal_delta_days(old_snap.expiry_time_ms, remote.expiry_time_ms, now_ms)
-                # 2. Check traffic reset
-                traffic_reset = (
-                    old_snap.used_bytes >= MIN_TRAFFIC_RESET_BYTES
-                    and remote.used_bytes < old_snap.used_bytes * 0.25
-                )
-                # 3. Check totalGB topup
-                bytes_added = remote.total_bytes - old_snap.total_bytes
-                quota_increased = bytes_added >= MIN_TOPUP_BYTES
-
-                if exp_delta > 0:
-                    event_type = "renewal"
-                    delta_days = exp_delta
-                    delta_gb = round(max(bytes_added, 0) / BYTES_PER_GB, 2)
-                elif traffic_reset:
-                    event_type = "traffic_reset"
-                    delta_days = 0.0
+                if not old_group:
+                    event_type = "new_client"
+                    delta_days = _compute_duration_days_for_new_client(new_expiry_ms, now_ms)
                     delta_gb = target_total_gb
-                elif quota_increased:
-                    event_type = "topup"
-                    delta_days = 0.0
-                    delta_gb = round(bytes_added / BYTES_PER_GB, 2)
-
-            if event_type is not None:
-                events_detected += 1
-                if group_match.is_free:
-                    # Free group: log as 0-amount confirmed free transaction for audit, excluded from revenue
-                    tx = Transaction(
-                        client_uuid=remote.client_uuid,
-                        inbound_id=remote.inbound_id,
-                        email=remote.email,
-                        group_name=group_match.group_name,
-                        plan_id=None,
-                        plan_name="رایگان (گروه معاف)",
-                        source="auto_sync",
-                        event_type=event_type,
-                        delta_days=delta_days,
-                        delta_gb=delta_gb,
-                        target_total_gb=target_total_gb,
-                        amount=0.0,
-                        currency=settings.default_currency,
-                        payment_status="free",
-                        review_status="confirmed",
-                        note="گروه معاف از درآمد (Free)",
-                        created_at=now_dt,
-                        approved_at=now_dt,
-                    )
-                    db.add(tx)
                 else:
-                    matched = match_plan(plans, group_match.group_id, delta_days, target_total_gb)
-                    if matched is not None:
-                        tx = Transaction(
-                            client_uuid=remote.client_uuid,
-                            inbound_id=remote.inbound_id,
-                            email=remote.email,
-                            group_name=group_match.group_name,
-                            plan_id=matched.id,
-                            plan_name=matched.name,
-                            source="auto_sync",
-                            event_type=event_type,
-                            delta_days=delta_days,
-                            delta_gb=delta_gb,
-                            target_total_gb=target_total_gb,
-                            amount=matched.price,
-                            currency=matched.currency,
-                            payment_status="unpaid",
-                            review_status="confirmed",
-                            note="تطبیق خودکار با پلن ثابت",
-                            created_at=now_dt,
-                            approved_at=now_dt,
-                        )
-                        db.add(tx)
-                    else:
-                        pending_created += 1
-                        tx = Transaction(
-                            client_uuid=remote.client_uuid,
-                            inbound_id=remote.inbound_id,
-                            email=remote.email,
-                            group_name=group_match.group_name,
-                            plan_id=None,
-                            plan_name="نامشخص (نیاز به بررسی)",
-                            source="auto_sync",
-                            event_type=event_type,
-                            delta_days=delta_days,
-                            delta_gb=delta_gb,
-                            target_total_gb=target_total_gb,
-                            amount=0.0,
-                            currency=settings.default_currency,
-                            payment_status="unpaid",
-                            review_status="pending_review",
-                            note=f"تغییر خودکار بدون تطبیق دقیق پلن (+{delta_days} روز / حجم هدف {target_total_gb} GB)",
-                            created_at=now_dt,
-                        )
-                        db.add(tx)
+                    old_expiry_ms = _aggregate_expiry_ms([s.expiry_time_ms for s in old_group])
+                    old_total_bytes = max((s.total_bytes for s in old_group), default=0)
+                    old_used_bytes = max((s.used_bytes for s in old_group), default=0)
 
-            _upsert_snapshot(db, old_snap, remote, group_match, now_dt)
+                    exp_delta = _compute_renewal_delta_days(old_expiry_ms, new_expiry_ms, now_ms)
+                    traffic_reset = (
+                        old_used_bytes >= MIN_TRAFFIC_RESET_BYTES
+                        and new_used_bytes < old_used_bytes * 0.25
+                    )
+                    bytes_added = new_total_bytes - old_total_bytes
+                    quota_increased = bytes_added >= MIN_TOPUP_BYTES
+
+                    if exp_delta > 0:
+                        event_type = "renewal"
+                        delta_days = exp_delta
+                        delta_gb = round(max(bytes_added, 0) / BYTES_PER_GB, 2)
+                    elif traffic_reset:
+                        event_type = "traffic_reset"
+                        delta_days = 0.0
+                        delta_gb = target_total_gb
+                    elif quota_increased:
+                        event_type = "topup"
+                        delta_days = 0.0
+                        delta_gb = round(bytes_added / BYTES_PER_GB, 2)
+
+                if event_type is not None:
+                    events_detected += 1
+                    if group_match.is_free:
+                        db.add(
+                            Transaction(
+                                client_uuid=primary.client_uuid,
+                                inbound_id=primary.inbound_id,
+                                email=primary.email,
+                                group_name=group_match.group_name,
+                                plan_id=None,
+                                plan_name="رایگان (گروه معاف)",
+                                source="auto_sync",
+                                event_type=event_type,
+                                delta_days=delta_days,
+                                delta_gb=delta_gb,
+                                target_total_gb=target_total_gb,
+                                amount=0.0,
+                                currency=settings.default_currency,
+                                payment_status="free",
+                                review_status="confirmed",
+                                note="گروه معاف از درآمد (Free)",
+                                created_at=now_dt,
+                                approved_at=now_dt,
+                            )
+                        )
+                    else:
+                        matched = match_plan(plans, group_match.group_id, delta_days, target_total_gb)
+                        if matched is not None:
+                            db.add(
+                                Transaction(
+                                    client_uuid=primary.client_uuid,
+                                    inbound_id=primary.inbound_id,
+                                    email=primary.email,
+                                    group_name=group_match.group_name,
+                                    plan_id=matched.id,
+                                    plan_name=matched.name,
+                                    source="auto_sync",
+                                    event_type=event_type,
+                                    delta_days=delta_days,
+                                    delta_gb=delta_gb,
+                                    target_total_gb=target_total_gb,
+                                    amount=matched.price,
+                                    currency=matched.currency,
+                                    payment_status="unpaid",
+                                    review_status="confirmed",
+                                    note="تطبیق خودکار با پلن ثابت",
+                                    created_at=now_dt,
+                                    approved_at=now_dt,
+                                )
+                            )
+                        else:
+                            pending_created += 1
+                            db.add(
+                                Transaction(
+                                    client_uuid=primary.client_uuid,
+                                    inbound_id=primary.inbound_id,
+                                    email=primary.email,
+                                    group_name=group_match.group_name,
+                                    plan_id=None,
+                                    plan_name="نامشخص (نیاز به بررسی)",
+                                    source="auto_sync",
+                                    event_type=event_type,
+                                    delta_days=delta_days,
+                                    delta_gb=delta_gb,
+                                    target_total_gb=target_total_gb,
+                                    amount=0.0,
+                                    currency=settings.default_currency,
+                                    payment_status="unpaid",
+                                    review_status="pending_review",
+                                    note=f"تغییر خودکار بدون تطبیق دقیق پلن (+{delta_days} روز / حجم هدف {target_total_gb} GB)",
+                                    created_at=now_dt,
+                                )
+                            )
+
+            # Persist/update every inbound snapshot for this user
+            for remote in remote_group:
+                key = (remote.inbound_id, remote.client_uuid)
+                _upsert_snapshot(db, snap_map.get(key), remote, group_match, now_dt)
 
         log.finished_at = datetime.now(timezone.utc)
         log.status = "baseline" if is_baseline else "success"
-        log.clients_scanned = len(remote_clients)
+        log.clients_scanned = len(remote_by_email)
         log.events_detected = events_detected
         log.pending_created = pending_created
         db.commit()

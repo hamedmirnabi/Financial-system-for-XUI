@@ -244,11 +244,15 @@ async function loadClients() {
     else if (c.is_depleted) statusBadge = '<span class="badge badge-danger">اتمام حجم</span>';
     else if (c.days_remaining !== null && c.days_remaining <= 5) statusBadge = '<span class="badge badge-warn">نزدیک انقضا</span>';
 
+    const inboundsList = c.inbounds && c.inbounds.length ? c.inbounds : [c.inbound_remark];
+    const visibleTags = inboundsList.slice(0, 3).map((name) => `<span class="badge badge-muted">${name}</span>`).join(" ");
+    const extraTag = inboundsList.length > 3 ? ` <span class="badge badge-info" title="${inboundsList.join(', ')}">+${fmtNum(inboundsList.length - 3)}</span>` : "";
+
     return `
       <tr>
         <td dir="ltr"><strong>${c.email}</strong></td>
         <td><span class="badge badge-info">${c.group_name}</span></td>
-        <td class="muted">${c.inbound_remark}</td>
+        <td dir="ltr" title="${inboundsList.join(', ')}">${visibleTags}${extraTag}</td>
         <td>${c.days_remaining === null ? 'نامحدود' : `${c.days_remaining} روز`}</td>
         <td>
           <div>${c.used_gb} / ${c.total_gb || '∞'} GB</div>
@@ -256,14 +260,14 @@ async function loadClients() {
         </td>
         <td>${statusBadge}</td>
         <td>
-          <button class="btn btn-primary btn-sm" onclick="openRenewModal('${c.client_uuid}', ${c.inbound_id}, '${c.email}', '${c.group_name}')">تمدید تک‌کلیکی</button>
+          <button class="btn btn-primary btn-sm" onclick="openRenewModal('${c.client_uuid}', ${c.inbound_id}, '${c.email}', '${c.group_name}', ${c.inbound_count || 1})">تمدید تک‌کلیکی</button>
         </td>
       </tr>
     `;
   }).join("") || `<tr><td colspan="7" class="muted">کاربری یافت نشد. برای دریافت لیست کاربران، «همگام‌سازی فوری» را بزنید.</td></tr>`;
 }
 
-window.openRenewModal = function (clientUuid, inboundId, email, groupName) {
+window.openRenewModal = function (clientUuid, inboundId, email, groupName, inboundCount = 1) {
   const planOptions = state.plans
     .filter((p) => p.is_active)
     .map((p) => {
@@ -274,6 +278,7 @@ window.openRenewModal = function (clientUuid, inboundId, email, groupName) {
   showModal(`تمدید سریع: ${email}`, `
     <form id="renew-form">
       <div class="info-row"><span>گروه:</span><strong>${groupName}</strong></div>
+      ${inboundCount > 1 ? `<div class="info-row"><span>تعداد اینباندهای همگام:</span><strong>${fmtNum(inboundCount)} اینباند (تمدید همزمان با ۱ فاکتور)</strong></div>` : ''}
       <div class="form-group mt-12">
         <label>انتخاب پلن ثابت</label>
         <select id="rn-plan">

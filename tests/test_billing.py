@@ -225,3 +225,75 @@ def test_billing_first_renew_antiduplicate_settlements_and_export(client: TestCl
     assert csv_resp.status_code == 200
     assert csv_resp.content.startswith(b"\xef\xbb\xbf")
     assert "Storyo_sara" in csv_resp.content.decode("utf-8")
+
+
+@pytest.mark.asyncio
+async def test_multi_inbound_deduplication_and_single_billing(client: TestClient):
+    """A user present across 3 inbounds (like hamedmirnabi on DEAI/DESocial/usNewYork)
+    must appear ONCE in /api/clients and dashboard, renew ALL inbounds atomically with
+    1 transaction, and generate only 1 event on manual Auto-Sync renewal."""
+    headers = get_auth_headers(client)
+    mock_xui = get_xui_client()
+    now_ms = int(time.time() * 1000)
+
+    # Inject a multi-inbound user across 3 different inbounds
+    multi_rows = [
+        RemoteClient(
+            client_uuid=f"multi-uuid-{idx}",
+            inbound_id=10 + idx,
+            inbound_remark=remark,
+            email="Storyo_multiuser",
+            expiry_time_ms=now_ms + 4 * MS_PER_DAY,
+            total_bytes=50 * BYTES_PER_GB,
+            used_bytes=20 * BYTES_PER_GB,
+            up_bytes=5 * BYTES_PER_GB,
+            down_bytes=15 * BYTES_PER_GB,
+            enable=True,
+            raw_client={"id": f"multi-uuid-{idx}", "email": "Storyo_multiuser", "enable": True},
+        )
+        for idx, remark in enumerate(["DEAI", "DESocial", "usNewYork"])
+    ]
+    mock_xui._clients.extend(multi_rows)
+    try:
+        # Baseline sync
+        sync1 = client.post("/api/sync/run", headers=headers).json()
+        assert sync1["status"] == "baseline"
+
+        # Should appear ONCE in /api/clients with inbound_count == 3
+        clients = client.get("/api/clients?search=Storyo_multiuser", headers=headers).json()
+        assert len(clients) == 1
+        assert clients[0]["inbound_count"] == 3
+        assert set(clients[0]["inbounds"]) == {"DEAI", "DESocial", "usNewYork"}
+        assert clients[0]["used_gb"] == 20.0
+
+        # Manual renewal in 3x-ui across all 3 inbounds -> Auto-Sync must record ONLY 1 transaction!
+        for c in mock_xui._clients:
+            if c.email == "Storyo_multiuser":
+                c.expiry_time_ms += 30 * MS_PER_DAY
+
+        sync2 = client.post("/api/sync/run", headers=headers).json()
+        assert sync2["events_detected"] == 1
+
+        txs = client.get("/api/transactions?search=Storyo_multiuser", headers=headers).json()
+        assert len(txs) == 1
+        assert txs[0]["amount"] == 180000
+
+        # 1-click renewal from Billing Panel -> updates ALL 3 inbounds & records 1 transaction, 0 duplicates on next sync
+        plans = client.get("/api/plans", headers=headers).json()
+        plan_50 = next(p for p in plans if p["traffic_gb"] == 50 and p["duration_days"] == 30)
+        renew = client.post(
+            f"/api/clients/{clients[0]['client_uuid']}/renew",
+            headers=headers,
+            json={"plan_id": plan_50["id"], "reset_traffic": True, "payment_status": "paid"},
+        )
+        assert renew.status_code == 200
+        assert "(3 اینباند)" in renew.json()["note"]
+
+        # Verify all 3 mock inbounds were updated and next sync detects 0 events
+        expiries = {c.expiry_time_ms for c in mock_xui._clients if c.email == "Storyo_multiuser"}
+        assert len(expiries) == 1
+        sync3 = client.post("/api/sync/run", headers=headers).json()
+        assert sync3["events_detected"] == 0
+    finally:
+        mock_xui._clients = [c for c in mock_xui._clients if c.email != "Storyo_multiuser"]
+
