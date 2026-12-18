@@ -331,12 +331,12 @@ function renderExpiringClientsPage() {
       <td dir="ltr"><strong>${c.email}</strong></td>
       <td><span class="badge badge-info">${c.group_name}</span></td>
       <td><span class="badge ${c.days_remaining <= 2 ? 'badge-danger' : 'badge-warn'}">${c.days_remaining} روز</span></td>
-      <td>${c.used_gb} / ${c.total_gb || '∞'} GB</td>
+      <td><span dir="ltr">${c.used_gb}GB / ${c.total_gb ? `${c.total_gb}GB` : '∞'}</span></td>
       <td>${c.estimated_plan}</td>
       <td>${fmtMoney(c.estimated_price)}</td>
       <td>
         <div class="btn-row">
-          ${canRenew ? `<button class="btn btn-primary btn-sm" onclick="openRenewModal('${c.client_uuid}', ${c.inbound_id}, '${c.email}', '${c.group_name}', ${c.inbound_count || 1})">تمدید</button>` : ''}
+          ${canRenew ? `<button class="btn btn-primary btn-sm" onclick="openRenewModal('${c.client_uuid}', ${c.inbound_id}, '${c.email}', '${c.group_name}', ${c.inbound_count || 1}, ${c.total_gb || 0})">تمدید</button>` : ''}
           <button class="btn btn-secondary btn-sm" onclick="openQrModal('${c.email}')">QR</button>
         </div>
       </td>
@@ -513,13 +513,13 @@ function renderClientsPage() {
         <td dir="ltr" title="${inboundsList.join(', ')}">${visibleTags}${extraTag}</td>
         <td>${c.days_remaining === null ? 'نامحدود' : `${c.days_remaining} روز`}</td>
         <td>
-          <div>${c.used_gb} / ${c.total_gb || '∞'} GB</div>
+          <div dir="ltr" style="display:inline-block">${c.used_gb}GB / ${c.total_gb ? `${c.total_gb}GB` : '∞'}</div>
           ${c.total_gb > 0 ? `<div class="progress"><div class="progress-bar ${barClass}" style="width:${pct}%"></div></div>` : ''}
         </td>
         <td>${statusBadge}</td>
         <td>
           <div class="btn-row">
-            ${canRenew ? `<button class="btn btn-primary btn-sm" onclick="openRenewModal('${c.client_uuid}', ${c.inbound_id}, '${c.email}', '${c.group_name}', ${c.inbound_count || 1})">تمدید تک‌کلیکی</button>` : ''}
+            ${canRenew ? `<button class="btn btn-primary btn-sm" onclick="openRenewModal('${c.client_uuid}', ${c.inbound_id}, '${c.email}', '${c.group_name}', ${c.inbound_count || 1}, ${c.total_gb || 0})">تمدید</button>` : ''}
             <button class="btn btn-secondary btn-sm" onclick="openQrModal('${c.email}')">QR / لینک</button>
           </div>
         </td>
@@ -591,7 +591,7 @@ window.openQrModal = async function (email) {
   }
 };
 
-// --- Add Client Modal (3x-ui v3.x style + Plan & Billing) ---
+// --- Add Client Modal (Streamlined: Email, Group, Plan, Payment, Allowed Inbounds, Start After First Use) ---
 async function openCreateClientModal() {
   try {
     state.inbounds = await api("/api/clients/inbounds");
@@ -604,11 +604,12 @@ async function openCreateClientModal() {
   const lockedGroup = !admin ? (state.user?.allowed_group || "") : "";
   const defaultEmail = lockedGroup ? `${lockedGroup}_${randomStr(6)}` : randomStr(9);
 
-  const planOptions = state.plans
-    .filter((p) => p.is_active)
+  const activePlans = state.plans.filter((p) => p.is_active);
+  const planOptions = activePlans
     .map((p) => {
       const grpTag = p.group_name ? ` [${p.group_name}]` : "";
-      return `<option value="${p.id}" data-days="${p.duration_days}" data-gb="${p.traffic_gb}" data-price="${p.price}">${p.name}${grpTag} — ${fmtMoney(p.price, p.currency)}</option>`;
+      const gbTxt = p.traffic_gb ? `${p.traffic_gb}GB` : "نامحدود";
+      return `<option value="${p.id}">${p.name}${grpTag} (${p.duration_days} روز / ${gbTxt}) — ${fmtMoney(p.price, p.currency)}</option>`;
     }).join("");
 
   const groupFieldHtml = admin
@@ -625,122 +626,59 @@ async function openCreateClientModal() {
     </label>
   `).join("");
 
-  showModal("ساخت کاربر جدید (3x-ui + ثبت فاکتور)", `
-    <div class="modal-tabs">
-      <button type="button" class="modal-tab-btn active" data-mtab="basics">اطلاعات پایه و پلن</button>
-      <button type="button" class="modal-tab-btn" data-mtab="creds">اطلاعات امنیتی (اختیاری)</button>
-    </div>
+  showModal("ساخت کاربر جدید", `
     <form id="create-client-form">
-      <div id="cc-tab-basics">
-        <div class="form-row">
-          <div class="form-group">
-            <label>* ایمیل / نام کاربر</label>
-            <div class="input-with-btn">
-              <input id="cc-email" type="text" dir="ltr" value="${defaultEmail}" required />
-              <button type="button" id="btn-gen-email" class="btn btn-secondary btn-sm" title="تولید نام تصادفی">↻</button>
-            </div>
-          </div>
-          <div class="form-group">
-            <label>گروه / نماینده</label>
-            ${groupFieldHtml}
-          </div>
-        </div>
-
+      <div class="form-row">
         <div class="form-group">
-          <label>انتخاب پلن ثابت (پر کردن خودکار مدت، حجم و قیمت)</label>
-          <select id="cc-plan">
-            <option value="">— مقادیر دلخواه —</option>
-            ${planOptions}
-          </select>
-        </div>
-
-        <div class="form-row">
-          <div class="form-group">
-            <label>مدت (روز — صفر=نامحدود)</label>
-            <input id="cc-days" type="number" min="0" value="30" required />
-          </div>
-          <div class="form-group">
-            <label>حجم (GB — صفر=نامحدود)</label>
-            <input id="cc-gb" type="number" min="0" step="0.5" value="50" required />
+          <label>* نام کاربری / ایمیل</label>
+          <div class="input-with-btn">
+            <input id="cc-email" type="text" dir="ltr" value="${defaultEmail}" required />
+            <button type="button" id="btn-gen-email" class="btn btn-secondary btn-sm" title="تولید نام تصادفی">↻</button>
           </div>
         </div>
-
-        <div class="form-row">
-          <div class="form-group">
-            <label>مبلغ فاکتور (${state.currency})</label>
-            <input id="cc-price" type="number" min="0" value="180000" required />
-          </div>
-          <div class="form-group">
-            <label>وضعیت پرداخت</label>
-            <select id="cc-payment">
-              <option value="unpaid">پرداخت‌نشده (بدهکار)</option>
-              <option value="paid">پرداخت‌شده</option>
-              <option value="free">رایگان / تست</option>
-            </select>
-          </div>
-        </div>
-
-        <div class="form-row">
-          <div class="form-group">
-            <label>محدودیت IP (IP Limit)</label>
-            <input id="cc-ip" type="number" min="0" value="0" />
-          </div>
-          <div class="form-group">
-            <label>محدودیت دستگاه (HWID Limit)</label>
-            <input id="cc-hwid" type="number" min="0" value="0" />
-          </div>
-        </div>
-
-        <div class="form-row">
-          <div class="form-group">
-            <label>توضیحات (Comment)</label>
-            <input id="cc-comment" type="text" placeholder="اختیاری" />
-          </div>
-          <div class="form-group">
-            <label>Telegram ID</label>
-            <input id="cc-tg" type="text" dir="ltr" value="0" />
-          </div>
-        </div>
-
         <div class="form-group">
-          <label class="checkbox-row"><input id="cc-first-use" type="checkbox" /><span>شروع شمارش زمان پس از اولین اتصال (Start After First Use)</span></label>
-          <label class="checkbox-row"><input id="cc-enable" type="checkbox" checked /><span>کاربر فعال باشد (Enabled)</span></label>
-        </div>
-
-        <div class="form-group">
-          <div style="display:flex;justify-content:space-between;align-items:center">
-            <label>* اینباندهای متصل (Attached Inbounds)</label>
-            <div class="btn-row">
-              <button type="button" id="btn-inb-all" class="btn btn-secondary btn-sm">انتخاب همه</button>
-              <button type="button" id="btn-inb-none" class="btn btn-ghost btn-sm">پاک کردن</button>
-            </div>
-          </div>
-          <div class="inbounds-grid">${inboundsHtml || '<span class="muted">اینباندی یافت نشد.</span>'}</div>
+          <label>گروه / نماینده</label>
+          ${groupFieldHtml}
         </div>
       </div>
 
-      <div id="cc-tab-creds" class="hidden">
-        <p class="muted" style="margin-bottom:12px">اگر این فیلدها خالی باشند، خود پنل 3x-ui آن‌ها را به صورت خودکار و امن تولید می‌کند.</p>
-        <div class="form-group"><label>UUID (اختیاری)</label><input id="cc-uuid" type="text" dir="ltr" placeholder="خودکار" /></div>
-        <div class="form-group"><label>Password (اختیاری)</label><input id="cc-pass" type="text" dir="ltr" placeholder="خودکار" /></div>
-        <div class="form-group"><label>Subscription ID (اختیاری)</label><input id="cc-subid" type="text" dir="ltr" placeholder="خودکار" /></div>
-        <div class="form-group"><label>Hysteria Auth (اختیاری)</label><input id="cc-hysteria" type="text" dir="ltr" placeholder="خودکار" /></div>
+      <div class="form-group">
+        <label>* انتخاب پلن</label>
+        <select id="cc-plan" required>
+          ${planOptions || '<option value="">هیچ پلن فعالی تعریف نشده است</option>'}
+        </select>
       </div>
 
-      <button type="submit" class="btn btn-primary btn-full mt-12">ساخت کاربر در 3x-ui و دریافت QR</button>
+      <div class="form-group">
+        <label>وضعیت پرداخت</label>
+        <select id="cc-payment">
+          <option value="unpaid">پرداخت‌نشده (بدهکار)</option>
+          <option value="paid">پرداخت‌شده</option>
+          <option value="free">رایگان / تست</option>
+        </select>
+      </div>
+
+      <div class="form-group">
+        <label class="checkbox-row">
+          <input id="cc-first-use" type="checkbox" checked />
+          <span>شروع شمارش زمان پس از اولین اتصال (Start After First Use)</span>
+        </label>
+      </div>
+
+      <div class="form-group">
+        <div style="display:flex;justify-content:space-between;align-items:center">
+          <label>* اینباندهای متصل</label>
+          <div class="btn-row">
+            <button type="button" id="btn-inb-all" class="btn btn-secondary btn-sm">انتخاب همه</button>
+            <button type="button" id="btn-inb-none" class="btn btn-ghost btn-sm">پاک کردن</button>
+          </div>
+        </div>
+        <div class="inbounds-grid">${inboundsHtml || '<span class="muted">اینباندی در دسترس نیست.</span>'}</div>
+      </div>
+
+      <button type="submit" class="btn btn-primary btn-full mt-12">ساخت کاربر و دریافت QR</button>
     </form>
-  `, true);
-
-  // Modal tab switching
-  document.querySelectorAll(".modal-tab-btn").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      document.querySelectorAll(".modal-tab-btn").forEach((b) => b.classList.remove("active"));
-      btn.classList.add("active");
-      const m = btn.dataset.mtab;
-      document.getElementById("cc-tab-basics").classList.toggle("hidden", m !== "basics");
-      document.getElementById("cc-tab-creds").classList.toggle("hidden", m !== "creds");
-    });
-  });
+  `, false);
 
   document.getElementById("btn-gen-email").addEventListener("click", () => {
     const grp = document.getElementById("cc-group").value;
@@ -753,21 +691,6 @@ async function openCreateClientModal() {
     document.querySelectorAll(".cc-inbound-cb").forEach((cb) => (cb.checked = false));
   });
 
-  const planSel = document.getElementById("cc-plan");
-  const syncFromPlan = () => {
-    const opt = planSel.selectedOptions[0];
-    if (opt && opt.value) {
-      document.getElementById("cc-days").value = opt.dataset.days;
-      document.getElementById("cc-gb").value = opt.dataset.gb;
-      document.getElementById("cc-price").value = opt.dataset.price;
-    }
-  };
-  planSel.addEventListener("change", syncFromPlan);
-  if (state.plans.length > 0) {
-    planSel.selectedIndex = 1;
-    syncFromPlan();
-  }
-
   document.getElementById("create-client-form").addEventListener("submit", async (e) => {
     e.preventDefault();
     const inboundIds = Array.from(document.querySelectorAll(".cc-inbound-cb:checked")).map((cb) => Number(cb.value));
@@ -775,28 +698,21 @@ async function openCreateClientModal() {
       toast("حداقل یک اینباند انتخاب کنید.", "error");
       return;
     }
+    const planVal = document.getElementById("cc-plan").value;
+    if (!planVal) {
+      toast("لطفاً یک پلن انتخاب کنید.", "error");
+      return;
+    }
     try {
-      const pVal = planSel.value;
       const res = await api("/api/clients", {
         method: "POST",
         body: {
           email: document.getElementById("cc-email").value.trim(),
           inbound_ids: inboundIds,
-          plan_id: pVal ? Number(pVal) : null,
-          custom_days: Number(document.getElementById("cc-days").value),
-          custom_traffic_gb: Number(document.getElementById("cc-gb").value),
-          custom_price: Number(document.getElementById("cc-price").value),
+          plan_id: Number(planVal),
           start_after_first_use: document.getElementById("cc-first-use").checked,
-          limit_ip: Number(document.getElementById("cc-ip").value || 0),
-          hwid_limit: Number(document.getElementById("cc-hwid").value || 0),
           group_name: document.getElementById("cc-group").value,
-          comment: document.getElementById("cc-comment").value,
-          tg_id: document.getElementById("cc-tg").value,
-          enable: document.getElementById("cc-enable").checked,
-          uuid: document.getElementById("cc-uuid").value,
-          password: document.getElementById("cc-pass").value,
-          sub_id: document.getElementById("cc-subid").value,
-          hysteria_auth: document.getElementById("cc-hysteria").value,
+          enable: true,
           payment_status: document.getElementById("cc-payment").value,
         },
       });
@@ -809,19 +725,45 @@ async function openCreateClientModal() {
   });
 }
 
+// --- Helper: find user's current matching plan by group & total_gb ---
+function findBestPlanForClient(groupName, currentTotalGb) {
+  const active = state.plans.filter((p) => p.is_active);
+  if (!active.length) return null;
+  const gb = Number(currentTotalGb || 0);
+  const groupPlans = active.filter((p) => p.group_name && p.group_name.toLowerCase() === (groupName || "").toLowerCase());
+  const globalPlans = active.filter((p) => !p.group_name);
+
+  for (const pool of [groupPlans, globalPlans]) {
+    // 1. Exact traffic_gb match
+    const exact = pool.find((p) => Number(p.traffic_gb) === gb);
+    if (exact) return exact;
+    // 2. Within tolerance_gb match
+    const near = pool.find((p) => {
+      if (gb === 0) return Number(p.traffic_gb) === 0;
+      return Number(p.traffic_gb) > 0 && Math.abs(Number(p.traffic_gb) - gb) <= Number(p.tolerance_gb || 1);
+    });
+    if (near) return near;
+  }
+  return groupPlans[0] || globalPlans[0] || active[0];
+}
+
 // --- Renew Modal ---
-window.openRenewModal = function (clientUuid, inboundId, email, groupName, inboundCount = 1) {
-  const planOptions = state.plans
-    .filter((p) => p.is_active)
+window.openRenewModal = function (clientUuid, inboundId, email, groupName, inboundCount = 1, currentTotalGb = 0) {
+  const activePlans = state.plans.filter((p) => p.is_active);
+  const defaultPlan = findBestPlanForClient(groupName, currentTotalGb);
+  const planOptions = activePlans
     .map((p) => {
       const grpTag = p.group_name ? ` [${p.group_name}]` : "";
-      return `<option value="${p.id}" data-days="${p.duration_days}" data-gb="${p.traffic_gb}" data-price="${p.price}" data-reset="${p.reset_traffic_on_renew}">${p.name}${grpTag} — ${fmtMoney(p.price, p.currency)}</option>`;
+      const gbTxt = p.traffic_gb ? `${p.traffic_gb}GB` : "نامحدود";
+      const sel = defaultPlan && p.id === defaultPlan.id ? "selected" : "";
+      return `<option value="${p.id}" ${sel} data-days="${p.duration_days}" data-gb="${p.traffic_gb}" data-price="${p.price}" data-reset="${p.reset_traffic_on_renew}">${p.name}${grpTag} (${gbTxt}) — ${fmtMoney(p.price, p.currency)}</option>`;
     }).join("");
 
-  showModal(`تمدید سریع: ${email}`, `
+  showModal(`تمدید: ${email}`, `
     <form id="renew-form">
       <div class="info-row"><span>گروه:</span><strong>${groupName}</strong></div>
-      ${inboundCount > 1 ? `<div class="info-row"><span>تعداد اینباندهای همگام:</span><strong>${fmtNum(inboundCount)} اینباند (تمدید همزمان با ۱ فاکتور)</strong></div>` : ''}
+      <div class="info-row"><span>حجم فعلی کاربر:</span><strong dir="ltr">${currentTotalGb ? `${currentTotalGb}GB` : 'نامحدود'}</strong></div>
+      ${inboundCount > 1 ? `<div class="info-row"><span>اینباندهای همگام:</span><strong>${fmtNum(inboundCount)} اینباند (تمدید همزمان با ۱ فاکتور)</strong></div>` : ''}
       <div class="form-group mt-12">
         <label>انتخاب پلن ثابت</label>
         <select id="rn-plan">
@@ -848,7 +790,7 @@ window.openRenewModal = function (clientUuid, inboundId, email, groupName, inbou
         <label class="checkbox-row"><input id="rn-extend" type="checkbox" checked /><span>اضافه شدن روزها به تاریخ انقضای فعلی</span></label>
       </div>
       <div class="form-group"><label>توضیحات</label><input id="rn-note" type="text" placeholder="مثلاً واریز به کارت..." /></div>
-      <button type="submit" class="btn btn-primary btn-full">اعمال تمدید در 3x-ui و ثبت فاکتور</button>
+      <button type="submit" class="btn btn-primary btn-full">اعمال تمدید و ثبت فاکتور</button>
     </form>
   `);
 
@@ -863,10 +805,7 @@ window.openRenewModal = function (clientUuid, inboundId, email, groupName, inbou
     }
   };
   planSel.addEventListener("change", syncFromPlan);
-  if (state.plans.length > 0) {
-    planSel.selectedIndex = 1;
-    syncFromPlan();
-  }
+  syncFromPlan();
 
   document.getElementById("renew-form").addEventListener("submit", async (e) => {
     e.preventDefault();
@@ -1328,6 +1267,11 @@ async function loadPanelUsers() {
   const users = await api("/api/users");
   state.panelUsers = users;
   document.getElementById("panel-users-body").innerHTML = users.map((u) => {
+    const inbBadge = u.role === "admin"
+      ? ''
+      : (u.allowed_inbound_ids && u.allowed_inbound_ids.length
+          ? `<span class="badge badge-muted">${fmtNum(u.allowed_inbound_ids.length)} اینباند مجاز</span>`
+          : '<span class="badge badge-muted">همه اینباندها</span>');
     const perms = u.role === "admin"
       ? '<span class="badge badge-success">دسترسی کامل</span>'
       : [
@@ -1335,6 +1279,7 @@ async function loadPanelUsers() {
           u.can_renew_clients ? '<span class="badge badge-info">تمدید</span>' : '',
           u.can_change_plan ? '<span class="badge badge-info">تغییر پلن</span>' : '',
           u.can_delete_transactions ? '<span class="badge badge-warn">حذف فاکتور</span>' : '',
+          inbBadge,
         ].filter(Boolean).join(" ") || '<span class="badge badge-muted">فقط مشاهده</span>';
     return `
       <tr>
@@ -1354,8 +1299,25 @@ async function loadPanelUsers() {
   }).join("");
 }
 
-window.openPanelUserModal = function (userId = null) {
+window.openPanelUserModal = async function (userId = null) {
   const existing = userId ? state.panelUsers.find((u) => u.id === userId) : null;
+  let allInbounds = [];
+  try {
+    allInbounds = await api("/api/clients/inbounds");
+  } catch {
+    allInbounds = [];
+  }
+  const existingInbSet = new Set((existing && existing.allowed_inbound_ids) || []);
+  const inboundsHtml = allInbounds.map((inb) => {
+    const checked = existingInbSet.has(inb.id) ? "checked" : "";
+    return `
+      <label class="checkbox-row">
+        <input type="checkbox" class="pu-inbound-cb" value="${inb.id}" ${checked} />
+        <span dir="ltr">${inb.remark} <small class="muted">(${inb.port})</small></span>
+      </label>
+    `;
+  }).join("");
+
   const gOpts = state.groups.map((g) => `<option value="${g.name}" ${existing && existing.allowed_group === g.name ? "selected" : ""}>${g.name}</option>`).join("");
   showModal(existing ? `ویرایش کاربر پنل: ${existing.username}` : "ساخت کاربر / نماینده جدید", `
     <form id="panel-user-form">
@@ -1375,6 +1337,16 @@ window.openPanelUserModal = function (userId = null) {
           <select id="pu-group"><option value="">— انتخاب گروه —</option>${gOpts}</select>
         </div>
       </div>
+      <div id="pu-inbounds-wrap" class="form-group">
+        <div style="display:flex;justify-content:space-between;align-items:center">
+          <label>اینباندهای مجاز نماینده (اگر هیچ‌کدام تیک نخورد = همه اینباندها)</label>
+          <div class="btn-row">
+            <button type="button" id="btn-pu-inb-all" class="btn btn-secondary btn-sm">انتخاب همه</button>
+            <button type="button" id="btn-pu-inb-none" class="btn btn-ghost btn-sm">پاک کردن</button>
+          </div>
+        </div>
+        <div class="inbounds-grid">${inboundsHtml || '<span class="muted">اینباندی یافت نشد.</span>'}</div>
+      </div>
       <div id="pu-perms-wrap" class="form-group">
         <label>سطح دسترسی نماینده:</label>
         <label class="checkbox-row"><input id="pu-create" type="checkbox" ${!existing || existing.can_create_clients ? "checked" : ""} /><span>ساخت کاربر جدید در گروه خودش</span></label>
@@ -1389,10 +1361,18 @@ window.openPanelUserModal = function (userId = null) {
     </form>
   `);
 
+  document.getElementById("btn-pu-inb-all")?.addEventListener("click", () => {
+    document.querySelectorAll(".pu-inbound-cb").forEach((cb) => (cb.checked = true));
+  });
+  document.getElementById("btn-pu-inb-none")?.addEventListener("click", () => {
+    document.querySelectorAll(".pu-inbound-cb").forEach((cb) => (cb.checked = false));
+  });
+
   const roleSel = document.getElementById("pu-role");
   const toggleRoleFields = () => {
     const isRes = roleSel.value === "reseller";
     document.getElementById("pu-group-wrap").classList.toggle("hidden", !isRes);
+    document.getElementById("pu-inbounds-wrap").classList.toggle("hidden", !isRes);
     document.getElementById("pu-perms-wrap").classList.toggle("hidden", !isRes);
   };
   roleSel.addEventListener("change", toggleRoleFields);
@@ -1401,9 +1381,11 @@ window.openPanelUserModal = function (userId = null) {
   document.getElementById("panel-user-form").addEventListener("submit", async (e) => {
     e.preventDefault();
     try {
+      const selectedInbounds = Array.from(document.querySelectorAll(".pu-inbound-cb:checked")).map((cb) => Number(cb.value));
       const body = {
         role: roleSel.value,
         allowed_group: roleSel.value === "reseller" ? document.getElementById("pu-group").value : null,
+        allowed_inbound_ids: roleSel.value === "reseller" ? selectedInbounds : [],
         can_create_clients: document.getElementById("pu-create").checked,
         can_renew_clients: document.getElementById("pu-renew").checked,
         can_change_plan: document.getElementById("pu-change").checked,

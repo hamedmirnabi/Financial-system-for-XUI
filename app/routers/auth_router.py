@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import json
+
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session
 
@@ -25,6 +27,34 @@ from app.schemas import (
 router = APIRouter(tags=["auth"])
 
 
+def parse_allowed_inbound_ids(raw: str | None) -> list[int]:
+    if not raw:
+        return []
+    try:
+        vals = json.loads(raw)
+        if isinstance(vals, list):
+            return [int(x) for x in vals]
+    except Exception:
+        pass
+    return []
+
+
+def _user_to_out(user: AdminUser) -> PanelUserOut:
+    return PanelUserOut(
+        id=user.id,
+        username=user.username,
+        role=user.role or "admin",
+        allowed_group=user.allowed_group,
+        allowed_inbound_ids=parse_allowed_inbound_ids(user.allowed_inbound_ids),
+        can_create_clients=user.can_create_clients,
+        can_renew_clients=user.can_renew_clients,
+        can_change_plan=user.can_change_plan,
+        can_delete_transactions=user.can_delete_transactions,
+        is_active=user.is_active,
+        created_at=user.created_at,
+    )
+
+
 @router.post("/api/auth/login", response_model=LoginResponse)
 def login(payload: LoginRequest, db: Session = Depends(get_db)) -> LoginResponse:
     user = (
@@ -48,7 +78,7 @@ def login(payload: LoginRequest, db: Session = Depends(get_db)) -> LoginResponse
 
 @router.get("/api/auth/me", response_model=PanelUserOut)
 def me(user: AdminUser = Depends(get_current_admin)) -> PanelUserOut:
-    return PanelUserOut.model_validate(user)
+    return _user_to_out(user)
 
 
 @router.post("/api/auth/change-password")
@@ -71,7 +101,7 @@ def list_panel_users(
     db: Session = Depends(get_db),
 ) -> list[PanelUserOut]:
     rows = db.query(AdminUser).order_by(AdminUser.id.asc()).all()
-    return [PanelUserOut.model_validate(r) for r in rows]
+    return [_user_to_out(r) for r in rows]
 
 
 @router.post("/api/users", response_model=PanelUserOut)
@@ -90,11 +120,14 @@ def create_panel_user(
     if payload.role == "admin":
         allowed_group = None
 
+    inb_ids = [] if payload.role == "admin" else sorted({int(i) for i in payload.allowed_inbound_ids})
+
     user = AdminUser(
         username=username,
         password_hash=hash_password(payload.password),
         role=payload.role,
         allowed_group=allowed_group,
+        allowed_inbound_ids=json.dumps(inb_ids),
         can_create_clients=True if payload.role == "admin" else payload.can_create_clients,
         can_renew_clients=True if payload.role == "admin" else payload.can_renew_clients,
         can_change_plan=True if payload.role == "admin" else payload.can_change_plan,
@@ -104,7 +137,7 @@ def create_panel_user(
     db.add(user)
     db.commit()
     db.refresh(user)
-    return PanelUserOut.model_validate(user)
+    return _user_to_out(user)
 
 
 @router.put("/api/users/{user_id}", response_model=PanelUserOut)
@@ -123,6 +156,9 @@ def update_panel_user(
         new_pw = data.pop("password")
         if new_pw:
             user.password_hash = hash_password(new_pw)
+    if "allowed_inbound_ids" in data:
+        inb_list = data.pop("allowed_inbound_ids")
+        user.allowed_inbound_ids = json.dumps(sorted({int(i) for i in (inb_list or [])}))
 
     if "role" in data and user.id == admin.id and data["role"] != "admin":
         raise HTTPException(status_code=400, detail="نمی‌توانید نقش مدیر کل خودتان را کاهش دهید.")
@@ -136,12 +172,13 @@ def update_panel_user(
 
     if user.role == "admin":
         user.allowed_group = None
+        user.allowed_inbound_ids = "[]"
     elif not user.allowed_group:
         raise HTTPException(status_code=400, detail="برای نماینده انتخاب گروه مجاز الزامی است.")
 
     db.commit()
     db.refresh(user)
-    return PanelUserOut.model_validate(user)
+    return _user_to_out(user)
 
 
 @router.delete("/api/users/{user_id}")

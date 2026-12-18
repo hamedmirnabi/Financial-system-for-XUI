@@ -480,7 +480,7 @@ def test_create_client_qr_and_reseller_rbac(client: TestClient):
         },
     ).json()
 
-    # 2. Super Admin creates a Reseller user scoped ONLY to "Storyo"
+    # 2. Super Admin creates a Reseller user scoped ONLY to "Storyo" and inbound [1]
     reseller_create = client.post(
         "/api/users",
         headers=admin_headers,
@@ -489,6 +489,7 @@ def test_create_client_qr_and_reseller_rbac(client: TestClient):
             "password": "agentpass123",
             "role": "reseller",
             "allowed_group": "Storyo",
+            "allowed_inbound_ids": [1],
             "can_create_clients": True,
             "can_renew_clients": True,
             "can_change_plan": True,
@@ -498,6 +499,7 @@ def test_create_client_qr_and_reseller_rbac(client: TestClient):
     assert reseller_create.status_code == 200, reseller_create.text
     assert reseller_create.json()["role"] == "reseller"
     assert reseller_create.json()["allowed_group"] == "Storyo"
+    assert reseller_create.json()["allowed_inbound_ids"] == [1]
 
     # 3. Log in as the Reseller
     login_res = client.post("/api/auth/login", json={"username": "storyo_agent", "password": "agentpass123"})
@@ -518,16 +520,30 @@ def test_create_client_qr_and_reseller_rbac(client: TestClient):
     assert client.get("/api/users", headers=reseller_headers).status_code == 403
     assert client.post("/api/sync/run", headers=reseller_headers).status_code == 403
 
-    # 4. Reseller creates a new client (even if they try to pass group_name='Lucifer', server forces 'Storyo'!)
+    # 4. Reseller ONLY sees allowed inbound [1], and attempting inbound [2] returns 403!
     try:
         inbounds = client.get("/api/clients/inbounds", headers=reseller_headers).json()
-        assert len(inbounds) >= 2
+        assert len(inbounds) == 1
+        assert inbounds[0]["id"] == 1
+
+        forbidden_inb = client.post(
+            "/api/clients",
+            headers=reseller_headers,
+            json={
+                "email": "Storyo_badinb",
+                "inbound_ids": [2],
+                "plan_id": storyo_plan["id"],
+                "payment_status": "paid",
+            },
+        )
+        assert forbidden_inb.status_code == 403
+
         created = client.post(
             "/api/clients",
             headers=reseller_headers,
             json={
                 "email": "Storyo_newbuyer",
-                "inbound_ids": [inbounds[0]["id"], inbounds[1]["id"]],
+                "inbound_ids": [1],
                 "plan_id": storyo_plan["id"],
                 "group_name": "Lucifer",  # must be ignored and forced to Storyo!
                 "payment_status": "paid",

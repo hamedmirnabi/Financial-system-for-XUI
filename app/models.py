@@ -29,6 +29,7 @@ class AdminUser(Base):
     password_hash: Mapped[str] = mapped_column(String(255), nullable=False)
     role: Mapped[str] = mapped_column(String(24), default="admin", nullable=False)  # admin | reseller
     allowed_group: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
+    allowed_inbound_ids: Mapped[str] = mapped_column(Text, default="[]", nullable=False)  # JSON list of ints; empty = all
     can_create_clients: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     can_renew_clients: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     can_change_plan: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)

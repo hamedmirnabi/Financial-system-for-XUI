@@ -70,6 +70,7 @@ def ensure_sqlite_migrations(db_engine) -> None:
                 ("can_renew_clients", "ALTER TABLE admin_users ADD COLUMN can_renew_clients BOOLEAN NOT NULL DEFAULT 1"),
                 ("can_change_plan", "ALTER TABLE admin_users ADD COLUMN can_change_plan BOOLEAN NOT NULL DEFAULT 1"),
                 ("can_delete_transactions", "ALTER TABLE admin_users ADD COLUMN can_delete_transactions BOOLEAN NOT NULL DEFAULT 1"),
+                ("allowed_inbound_ids", "ALTER TABLE admin_users ADD COLUMN allowed_inbound_ids TEXT NOT NULL DEFAULT '[]'"),
             ]
             for col_name, ddl in migrations:
                 if col_name not in user_cols:

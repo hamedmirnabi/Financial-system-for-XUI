@@ -30,6 +30,7 @@ class PanelUserCreate(BaseModel):
     password: str = Field(min_length=6, max_length=128)
     role: Literal["admin", "reseller"] = "reseller"
     allowed_group: str | None = Field(default=None, max_length=64)
+    allowed_inbound_ids: list[int] = Field(default_factory=list)
     can_create_clients: bool = True
     can_renew_clients: bool = True
     can_change_plan: bool = True
@@ -41,6 +42,7 @@ class PanelUserUpdate(BaseModel):
     password: str | None = Field(default=None, min_length=6, max_length=128)
     role: Literal["admin", "reseller"] | None = None
     allowed_group: str | None = Field(default=None, max_length=64)
+    allowed_inbound_ids: list[int] | None = None
     can_create_clients: bool | None = None
     can_renew_clients: bool | None = None
     can_change_plan: bool | None = None
@@ -55,6 +57,7 @@ class PanelUserOut(BaseModel):
     username: str
     role: str
     allowed_group: str | None
+    allowed_inbound_ids: list[int] = Field(default_factory=list)
     can_create_clients: bool
     can_renew_clients: bool
     can_change_plan: bool

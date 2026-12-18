@@ -92,14 +92,23 @@ def _group_snapshots_to_out(group_snaps: list[ClientSnapshot], now_ms: int) -> C
 
 @router.get("/inbounds", response_model=list[InboundOut])
 async def list_available_inbounds(
-    _user: AdminUser = Depends(get_current_admin),
+    user: AdminUser = Depends(get_current_admin),
 ) -> list[InboundOut]:
-    """Return available inbounds from 3x-ui for the Add Client form."""
+    """Return available inbounds from 3x-ui (filtered to reseller's allowed_inbound_ids if configured)."""
+    from app.routers.auth_router import parse_allowed_inbound_ids
+
     xui = get_xui_client()
     try:
         items = await xui.list_inbounds()
     except XUIClientError as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+    if not is_super_admin(user):
+        allowed_ids = parse_allowed_inbound_ids(user.allowed_inbound_ids)
+        if allowed_ids:
+            allowed_set = set(allowed_ids)
+            items = [item for item in items if int(item.get("id", 0)) in allowed_set]
+
     return [InboundOut(**item) for item in items]
 
 
@@ -158,8 +167,19 @@ async def create_client_with_billing(
     """Create a new client on 3x-ui (matching 3x-ui v3.x Add Client), attach to selected inbounds,
     persist local snapshots atomically (Anti-Duplicate Guard), record a new_client Transaction,
     and return the created transaction + subscription share info for immediate QR display."""
+    from app.routers.auth_router import parse_allowed_inbound_ids
+
     if not is_super_admin(user) and not user.can_create_clients:
         raise HTTPException(status_code=403, detail="شما دسترسی ساخت کاربر جدید را ندارید.")
+
+    # RBAC: Validate reseller's allowed_inbound_ids if restricted
+    if not is_super_admin(user):
+        allowed_ids = parse_allowed_inbound_ids(user.allowed_inbound_ids)
+        if allowed_ids:
+            allowed_set = set(allowed_ids)
+            disallowed = [i for i in payload.inbound_ids if int(i) not in allowed_set]
+            if disallowed:
+                raise HTTPException(status_code=403, detail="شما مجاز به استفاده از برخی اینباندهای انتخاب‌شده نیستید.")
 
     settings = get_settings()
     email = payload.email.strip()
