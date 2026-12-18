@@ -273,6 +273,7 @@ async function openDrilldownModal(bucket) {
               <th>پلن</th>
               <th>مبلغ</th>
               <th>وضعیت</th>
+              <th>عملیات</th>
             </tr>
           </thead>
           <tbody>
@@ -285,8 +286,9 @@ async function openDrilldownModal(bucket) {
                 <td>${tx.plan_name}</td>
                 <td><strong>${fmtMoney(tx.amount, tx.currency)}</strong></td>
                 <td>${tx.payment_status === 'paid' ? '<span class="badge badge-success">پرداخت‌شده</span>' : '<span class="badge badge-warn">بدهکار</span>'}</td>
+                <td><button class="btn btn-danger btn-sm" onclick="deleteTransaction(${tx.id}, '${tx.email}', '${bucket}')">حذف</button></td>
               </tr>
-            `).join("") || `<tr><td colspan="7" class="muted">تراکنشی در این بازه ثبت نشده است.</td></tr>`}
+            `).join("") || `<tr><td colspan="8" class="muted">تراکنشی در این بازه ثبت نشده است.</td></tr>`}
           </tbody>
         </table>
       </div>
@@ -478,7 +480,8 @@ async function loadPending() {
       <td>
         <div class="btn-row">
           <button class="btn btn-success btn-sm" onclick="openApproveModal(${tx.id}, '${tx.email}')">تأیید</button>
-          <button class="btn btn-danger btn-sm" onclick="rejectTx(${tx.id})">رد (رایگان)</button>
+          <button class="btn btn-secondary btn-sm" onclick="rejectTx(${tx.id})">رایگان</button>
+          <button class="btn btn-danger btn-sm" onclick="deleteTransaction(${tx.id}, '${tx.email}')">حذف</button>
         </div>
       </td>
     </tr>
@@ -624,7 +627,10 @@ async function loadTransactions() {
         <td>${payBadge}</td>
         <td>${revBadge}</td>
         <td>
-          ${tx.payment_status !== "free" ? `<button class="btn btn-secondary btn-sm" onclick="togglePay(${tx.id}, '${nextPay}')">${nextPay === 'paid' ? 'تأیید پرداخت' : 'تغییر به بدهکار'}</button>` : ''}
+          <div class="btn-row">
+            ${tx.payment_status !== "free" ? `<button class="btn btn-secondary btn-sm" onclick="togglePay(${tx.id}, '${nextPay}')">${nextPay === 'paid' ? 'تأیید پرداخت' : 'تغییر به بدهکار'}</button>` : ''}
+            <button class="btn btn-danger btn-sm" onclick="deleteTransaction(${tx.id}, '${tx.email}')">حذف</button>
+          </div>
         </td>
       </tr>
     `;
@@ -650,6 +656,23 @@ window.togglePay = async function (txId, status) {
     });
     toast(status === "paid" ? "پرداخت تأیید شد و به درآمد اضافه گردید." : "به بدهکار تغییر یافت و از درآمد کسر شد.");
     await Promise.all([loadTransactions(), loadDashboard()]);
+  } catch (err) {
+    toast(err.message, "error");
+  }
+};
+
+window.deleteTransaction = async function (txId, email = "", reopenDrilldownBucket = "") {
+  const label = email ? ` (${email})` : "";
+  if (!window.confirm(`آیا از حذف فاکتور #${txId}${label} مطمئن هستید؟ این عملیات قابل بازگشت نیست.`)) {
+    return;
+  }
+  try {
+    await api(`/api/transactions/${txId}`, { method: "DELETE" });
+    toast("فاکتور / تراکنش با موفقیت حذف شد.");
+    await Promise.all([loadDashboard(), loadTransactions(), loadPending()]);
+    if (reopenDrilldownBucket) {
+      await openDrilldownModal(reopenDrilldownBucket);
+    }
   } catch (err) {
     toast(err.message, "error");
   }
