@@ -74,6 +74,7 @@ def get_dashboard_summary(
 
     # Last 6 months series (paid revenue only)
     monthly_map: dict[str, float] = {}
+    monthly_count: dict[str, int] = defaultdict(int)
     cursor = month_start
     month_keys: list[str] = []
     for _ in range(6):
@@ -82,6 +83,25 @@ def get_dashboard_summary(
         month_keys.append(key)
         cursor = (cursor - timedelta(days=1)).replace(day=1, hour=0, minute=0, second=0, microsecond=0)
     month_keys.reverse()
+
+    # Last 14 days series (daily paid revenue)
+    daily_map: dict[str, float] = {}
+    daily_count: dict[str, int] = defaultdict(int)
+    daily_keys: list[str] = []
+    for offset in range(13, -1, -1):
+        d = (today_start - timedelta(days=offset)).strftime("%Y-%m-%d")
+        daily_map[d] = 0.0
+        daily_keys.append(d)
+
+    # Last 8 weeks series (ISO week start Monday)
+    week_start_today = today_start - timedelta(days=today_start.weekday())
+    weekly_map: dict[str, float] = {}
+    weekly_count: dict[str, int] = defaultdict(int)
+    weekly_keys: list[str] = []
+    for offset in range(7, -1, -1):
+        w = (week_start_today - timedelta(weeks=offset)).strftime("%Y-%m-%d")
+        weekly_map[w] = 0.0
+        weekly_keys.append(w)
 
     group_paid_revenue: dict[str, float] = defaultdict(float)
     group_total_sales: dict[str, float] = defaultdict(float)
@@ -107,6 +127,17 @@ def get_dashboard_summary(
             mkey = tx_dt.strftime("%Y-%m")
             if mkey in monthly_map:
                 monthly_map[mkey] += amt
+                monthly_count[mkey] += 1
+
+            dkey = tx_dt.strftime("%Y-%m-%d")
+            if dkey in daily_map:
+                daily_map[dkey] += amt
+                daily_count[dkey] += 1
+
+            tx_week_start = (tx_dt.replace(hour=0, minute=0, second=0, microsecond=0) - timedelta(days=tx_dt.weekday())).strftime("%Y-%m-%d")
+            if tx_week_start in weekly_map:
+                weekly_map[tx_week_start] += amt
+                weekly_count[tx_week_start] += 1
         elif tx.payment_status == "unpaid":
             total_unpaid_tx += amt
             group_unpaid_tx[tx.group_name] += amt
@@ -228,8 +259,14 @@ def get_dashboard_summary(
             "expiring_soon_count": len(expiring_clients),
             "estimated_renewal_revenue": round(estimated_renewal_revenue, 2),
         },
+        "daily_series": [
+            {"date": d, "revenue": round(daily_map[d], 2), "count": daily_count[d]} for d in daily_keys
+        ],
+        "weekly_series": [
+            {"week": w, "revenue": round(weekly_map[w], 2), "count": weekly_count[w]} for w in weekly_keys
+        ],
         "monthly_series": [
-            {"month": m, "revenue": round(monthly_map[m], 2)} for m in month_keys
+            {"month": m, "revenue": round(monthly_map[m], 2), "count": monthly_count[m]} for m in month_keys
         ],
         "groups_breakdown": groups_breakdown,
         "expiring_clients": expiring_clients[:50],

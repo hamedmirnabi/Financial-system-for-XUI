@@ -1,5 +1,6 @@
 const state = {
   token: localStorage.getItem("xui_billing_token") || "",
+  theme: localStorage.getItem("warpdrive_theme") || "dark",
   user: null,
   currency: "تومان",
   plans: [],
@@ -8,7 +9,9 @@ const state = {
   inbounds: [],
   panelUsers: [],
   lastDashboard: null,
-  chart: null,
+  revenueChart: null,
+  groupChart: null,
+  revenuePeriod: "daily",
   clientPage: 1,
   clientPageSize: 10,
   expiringPage: 1,
@@ -16,14 +19,35 @@ const state = {
 };
 
 const TAB_TITLES = {
-  dashboard: "داشبورد مالی",
-  clients: "کاربران و تمدید سریع",
-  pending: "صف نیاز به تأیید",
-  transactions: "تراکنش‌ها و تسویه‌حساب",
-  plans: "پلن‌ها و قوانین گروه‌ها",
-  users: "کاربران پنل و نمایندگان",
-  settings: "همگام‌سازی و تنظیمات",
+  dashboard: "داشبورد",
+  clients: "کاربران و تمدید",
+  pending: "نیاز به تأیید",
+  transactions: "تراکنش‌ها و تسویه",
+  plans: "پلن‌ها و گروه‌ها",
+  users: "نمایندگان و دسترسی",
+  settings: "تنظیمات",
 };
+
+function refreshIcons() {
+  if (window.lucide && typeof window.lucide.createIcons === "function") {
+    window.lucide.createIcons();
+  }
+}
+
+function applyTheme(theme) {
+  state.theme = theme === "light" ? "light" : "dark";
+  document.documentElement.setAttribute("data-theme", state.theme);
+  localStorage.setItem("warpdrive_theme", state.theme);
+  const iconEl = document.getElementById("theme-icon");
+  if (iconEl) {
+    iconEl.setAttribute("data-lucide", state.theme === "dark" ? "sun" : "moon");
+    refreshIcons();
+  }
+  if (state.lastDashboard) {
+    renderRevenueChart();
+    renderGroupChart();
+  }
+}
 
 const SOURCE_LABELS = {
   billing_panel: "پنل مالی",
@@ -289,10 +313,12 @@ async function loadDashboard() {
   }
 
   if (data.last_sync) {
-    document.getElementById("last-sync-pill").textContent = `آخرین همگام‌سازی: ${fmtDate(data.last_sync.finished_at)}`;
+    const syncTextEl = document.getElementById("last-sync-text");
+    if (syncTextEl) syncTextEl.textContent = `آخرین همگام‌سازی: ${fmtDate(data.last_sync.finished_at)}`;
   }
 
-  renderMonthlyChart(data.monthly_series);
+  renderRevenueChart();
+  renderGroupChart();
 
   // Groups breakdown
   const gbBody = document.getElementById("groups-breakdown-body");
@@ -300,11 +326,11 @@ async function loadDashboard() {
   gbBody.innerHTML = data.groups_breakdown.map((g) => `
     <tr>
       <td><strong>${g.group_name}</strong> ${g.is_free ? '<span class="badge badge-muted">رایگان</span>' : ''}</td>
-      <td>${fmtNum(g.clients_count)}</td>
-      <td class="text-success">${fmtMoney(g.total_revenue)}</td>
-      <td class="${g.unpaid_transactions > 0 ? 'text-warn' : 'muted'}">${fmtMoney(g.unpaid_transactions)}</td>
-      <td>${fmtMoney(g.settled_amount)}</td>
-      <td class="${g.outstanding_balance > 0 ? 'text-warn' : ''}">${fmtMoney(g.outstanding_balance)}</td>
+      <td class="num">${fmtNum(g.clients_count)}</td>
+      <td class="text-success num">${fmtMoney(g.total_revenue)}</td>
+      <td class="${g.unpaid_transactions > 0 ? 'text-warn' : 'muted'} num">${fmtMoney(g.unpaid_transactions)}</td>
+      <td class="num">${fmtMoney(g.settled_amount)}</td>
+      <td class="${g.outstanding_balance > 0 ? 'text-warn' : ''} num">${fmtMoney(g.outstanding_balance)}</td>
       ${admin ? `<td>${!g.is_free ? `<button class="btn btn-secondary btn-sm" onclick="openSettlementModal('${g.group_name}', ${g.outstanding_balance})">تسویه</button>` : '—'}</td>` : ''}
     </tr>
   `).join("") || `<tr><td colspan="${admin ? 7 : 6}" class="muted">داده‌ای ثبت نشده است.</td></tr>`;
@@ -312,6 +338,174 @@ async function loadDashboard() {
   // Paginated Expiring Clients (5 per page)
   state.expiringPage = 1;
   renderExpiringClientsPage();
+}
+
+function fmtShortFaDate(isoDate) {
+  try {
+    return new Intl.DateTimeFormat("fa-IR", { month: "short", day: "numeric" }).format(new Date(`${isoDate}T00:00:00Z`));
+  } catch {
+    return isoDate;
+  }
+}
+
+function getChartThemeTokens() {
+  const isLight = state.theme === "light";
+  return {
+    accent: isLight ? "#2563eb" : "#3b82f6",
+    accentFill: isLight ? "rgba(37, 99, 235, 0.12)" : "rgba(59, 130, 246, 0.16)",
+    barBg: isLight ? "rgba(37, 99, 235, 0.85)" : "rgba(59, 130, 246, 0.82)",
+    tick: isLight ? "#6b7280" : "#9ca3af",
+    grid: isLight ? "rgba(17, 24, 39, 0.06)" : "rgba(255, 255, 255, 0.06)",
+    tooltipBg: isLight ? "#111827" : "#1b1f28",
+  };
+}
+
+function renderRevenueChart() {
+  const data = state.lastDashboard;
+  if (!data) return;
+  const ctx = document.getElementById("revenue-chart");
+  if (!ctx) return;
+  if (state.revenueChart) state.revenueChart.destroy();
+
+  const tk = getChartThemeTokens();
+  const period = state.revenuePeriod || "daily";
+
+  let labels = [];
+  let values = [];
+  let counts = [];
+  let chartType = "bar";
+
+  if (period === "daily") {
+    chartType = "line";
+    const series = data.daily_series || [];
+    labels = series.map((s) => fmtShortFaDate(s.date));
+    values = series.map((s) => s.revenue);
+    counts = series.map((s) => s.count || 0);
+  } else if (period === "weekly") {
+    chartType = "bar";
+    const series = data.weekly_series || [];
+    labels = series.map((s) => `هفته ${fmtShortFaDate(s.week)}`);
+    values = series.map((s) => s.revenue);
+    counts = series.map((s) => s.count || 0);
+  } else {
+    chartType = "bar";
+    const series = data.monthly_series || [];
+    labels = series.map((s) => s.month);
+    values = series.map((s) => s.revenue);
+    counts = series.map((s) => s.count || 0);
+  }
+
+  const dataset = chartType === "line"
+    ? {
+        label: `درآمد (${state.currency})`,
+        data: values,
+        borderColor: tk.accent,
+        backgroundColor: tk.accentFill,
+        borderWidth: 2.2,
+        fill: true,
+        tension: 0.35,
+        pointRadius: 3,
+        pointHoverRadius: 5,
+        pointBackgroundColor: tk.accent,
+      }
+    : {
+        label: `درآمد (${state.currency})`,
+        data: values,
+        backgroundColor: tk.barBg,
+        borderRadius: 6,
+        maxBarThickness: 36,
+      };
+
+  state.revenueChart = new Chart(ctx, {
+    type: chartType,
+    data: { labels, datasets: [dataset] },
+    options: {
+      responsive: true,
+      maintainAspectRatio: false,
+      interaction: { mode: "index", intersect: false },
+      plugins: {
+        legend: { display: false },
+        tooltip: {
+          backgroundColor: tk.tooltipBg,
+          padding: 10,
+          cornerRadius: 8,
+          callbacks: {
+            label: (c) => ` ${fmtMoney(c.parsed.y)} (${fmtNum(counts[c.dataIndex] || 0)} تراکنش)`,
+          },
+        },
+      },
+      scales: {
+        x: { ticks: { color: tk.tick, font: { family: "Vazirmatn", size: 11 } }, grid: { display: false } },
+        y: {
+          beginAtZero: true,
+          ticks: {
+            color: tk.tick,
+            font: { family: "Vazirmatn", size: 11 },
+            callback: (v) => fmtNum(v),
+          },
+          grid: { color: tk.grid },
+          border: { display: false },
+        },
+      },
+    },
+  });
+}
+
+function renderGroupChart() {
+  const data = state.lastDashboard;
+  if (!data) return;
+  const ctx = document.getElementById("group-chart");
+  if (!ctx) return;
+  if (state.groupChart) state.groupChart.destroy();
+
+  const tk = getChartThemeTokens();
+  const rows = (data.groups_breakdown || [])
+    .filter((g) => !g.is_free && (g.total_revenue > 0 || g.clients_count > 0))
+    .sort((a, b) => b.total_revenue - a.total_revenue)
+    .slice(0, 7);
+
+  state.groupChart = new Chart(ctx, {
+    type: "bar",
+    data: {
+      labels: rows.map((r) => r.group_name),
+      datasets: [{
+        label: `درآمد پرداخت‌شده (${state.currency})`,
+        data: rows.map((r) => r.total_revenue),
+        backgroundColor: tk.barBg,
+        borderRadius: 6,
+        maxBarThickness: 24,
+      }],
+    },
+    options: {
+      indexAxis: "y",
+      responsive: true,
+      maintainAspectRatio: false,
+      plugins: {
+        legend: { display: false },
+        tooltip: {
+          backgroundColor: tk.tooltipBg,
+          padding: 10,
+          cornerRadius: 8,
+          callbacks: {
+            label: (c) => ` ${fmtMoney(c.parsed.x)}`,
+          },
+        },
+      },
+      scales: {
+        x: {
+          beginAtZero: true,
+          ticks: { color: tk.tick, font: { family: "Vazirmatn", size: 11 }, callback: (v) => fmtNum(v) },
+          grid: { color: tk.grid },
+          border: { display: false },
+        },
+        y: {
+          ticks: { color: tk.tick, font: { family: "Vazirmatn", size: 12 } },
+          grid: { display: false },
+          border: { display: false },
+        },
+      },
+    },
+  });
 }
 
 function renderExpiringClientsPage() {
@@ -444,33 +638,7 @@ async function openDrilldownModal(bucket) {
   }
 }
 
-function renderMonthlyChart(series) {
-  const ctx = document.getElementById("monthly-chart");
-  if (state.chart) state.chart.destroy();
-  state.chart = new Chart(ctx, {
-    type: "bar",
-    data: {
-      labels: series.map((s) => s.month),
-      datasets: [{
-        label: `درآمد (${state.currency})`,
-        data: series.map((s) => s.revenue),
-        backgroundColor: "rgba(59, 130, 246, 0.72)",
-        borderColor: "#3b82f6",
-        borderWidth: 1,
-        borderRadius: 8,
-      }],
-    },
-    options: {
-      responsive: true,
-      maintainAspectRatio: false,
-      plugins: { legend: { display: false } },
-      scales: {
-        x: { ticks: { color: "#94a3b8" }, grid: { display: false } },
-        y: { ticks: { color: "#94a3b8" }, grid: { color: "rgba(148,163,184,0.12)" } },
-      },
-    },
-  });
-}
+// (Charts handled by renderRevenueChart & renderGroupChart above)
 
 // --- Clients & Pagination ---
 async function loadClients(resetPage = true) {
@@ -1456,7 +1624,6 @@ async function loadSyncSettings() {
   document.getElementById("cfg-sync-enabled").checked = cfg.sync_enabled;
   document.getElementById("cfg-sync-interval").value = cfg.sync_interval_seconds;
   document.getElementById("cfg-sub-base-url").value = cfg.xui_sub_base_url || "";
-  document.getElementById("sidebar-mode-badge").textContent = cfg.xui_mock_mode ? "حالت آزمایشی (Mock)" : "متصل به 3x-ui";
 
   document.getElementById("sync-logs-body").innerHTML = data.logs.map((l) => `
     <tr>
@@ -1746,4 +1913,22 @@ document.getElementById("change-password-form").addEventListener("submit", async
   } catch (err) { toast(err.message, "error"); }
 });
 
+document.getElementById("btn-theme-toggle")?.addEventListener("click", () => {
+  applyTheme(state.theme === "dark" ? "light" : "dark");
+});
+
+document.querySelectorAll("#revenue-period-tabs .seg-btn").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    const period = btn.dataset.period;
+    if (!period || period === state.revenuePeriod) return;
+    state.revenuePeriod = period;
+    document.querySelectorAll("#revenue-period-tabs .seg-btn").forEach((b) => {
+      b.classList.toggle("active", b.dataset.period === period);
+    });
+    renderRevenueChart();
+  });
+});
+
+applyTheme(state.theme);
+refreshIcons();
 initApp();
