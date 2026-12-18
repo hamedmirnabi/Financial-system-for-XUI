@@ -457,3 +457,110 @@ def test_native_3xui_group_realtime_paid_revenue_drilldown_edit_plan_and_filters
         mock_xui._clients = [c for c in mock_xui._clients if c.email != "hamedmirnabi"]
 
 
+def test_create_client_qr_and_reseller_rbac(client: TestClient):
+    admin_headers = get_auth_headers(client)
+    mock_xui = get_xui_client()
+
+    # Baseline sync
+    client.post("/api/sync/run", headers=admin_headers)
+
+    # 1. Create a dedicated plan for Storyo
+    groups = client.get("/api/groups", headers=admin_headers).json()
+    storyo_grp = next(g for g in groups if g["name"] == "Storyo")
+    storyo_plan = client.post(
+        "/api/plans",
+        headers=admin_headers,
+        json={
+            "name": "Storyo — ویژه ۵۰ گیگ",
+            "duration_days": 30,
+            "traffic_gb": 50,
+            "price": 160000,
+            "currency": "تومان",
+            "group_id": storyo_grp["id"],
+        },
+    ).json()
+
+    # 2. Super Admin creates a Reseller user scoped ONLY to "Storyo"
+    reseller_create = client.post(
+        "/api/users",
+        headers=admin_headers,
+        json={
+            "username": "storyo_agent",
+            "password": "agentpass123",
+            "role": "reseller",
+            "allowed_group": "Storyo",
+            "can_create_clients": True,
+            "can_renew_clients": True,
+            "can_change_plan": True,
+            "can_delete_transactions": False,
+        },
+    )
+    assert reseller_create.status_code == 200, reseller_create.text
+    assert reseller_create.json()["role"] == "reseller"
+    assert reseller_create.json()["allowed_group"] == "Storyo"
+
+    # 3. Log in as the Reseller
+    login_res = client.post("/api/auth/login", json={"username": "storyo_agent", "password": "agentpass123"})
+    assert login_res.status_code == 200
+    reseller_headers = {"Authorization": f"Bearer {login_res.json()['access_token']}"}
+
+    # Reseller can ONLY see Storyo clients
+    r_clients = client.get("/api/clients", headers=reseller_headers).json()
+    assert len(r_clients) >= 2
+    assert all(c["group_name"] == "Storyo" for c in r_clients)
+
+    # Reseller can ONLY see Storyo's dedicated plans
+    r_plans = client.get("/api/plans", headers=reseller_headers).json()
+    assert len(r_plans) == 1
+    assert r_plans[0]["id"] == storyo_plan["id"]
+
+    # Reseller is FORBIDDEN from admin-only endpoints (/api/users, /api/sync/run)
+    assert client.get("/api/users", headers=reseller_headers).status_code == 403
+    assert client.post("/api/sync/run", headers=reseller_headers).status_code == 403
+
+    # 4. Reseller creates a new client (even if they try to pass group_name='Lucifer', server forces 'Storyo'!)
+    try:
+        inbounds = client.get("/api/clients/inbounds", headers=reseller_headers).json()
+        assert len(inbounds) >= 2
+        created = client.post(
+            "/api/clients",
+            headers=reseller_headers,
+            json={
+                "email": "Storyo_newbuyer",
+                "inbound_ids": [inbounds[0]["id"], inbounds[1]["id"]],
+                "plan_id": storyo_plan["id"],
+                "group_name": "Lucifer",  # must be ignored and forced to Storyo!
+                "payment_status": "paid",
+            },
+        )
+        assert created.status_code == 200, created.text
+        body = created.json()
+        assert body["transaction"]["group_name"] == "Storyo"
+        assert body["transaction"]["event_type"] == "new_client"
+        assert body["transaction"]["amount"] == 160000
+        assert body["share"]["has_sub_url"] is True
+        assert body["share"]["sub_url"].startswith("https://mock-sub.example.com:2096/sub/")
+
+        # Share QR endpoint works for Storyo client, but returns 403 for Lucifer client
+        ok_share = client.get("/api/clients/Storyo_newbuyer/share", headers=reseller_headers)
+        assert ok_share.status_code == 200
+        assert ok_share.json()["sub_id"] == body["share"]["sub_id"]
+        assert client.get("/api/clients/Lucifer_reza/share", headers=reseller_headers).status_code == 403
+
+        # Anti-Duplicate Guard: admin Auto-Sync after create detects 0 events!
+        sync_after = client.post("/api/sync/run", headers=admin_headers).json()
+        assert sync_after["events_detected"] == 0
+
+        # Reseller dashboard shows ONLY Storyo's 160,000 revenue
+        r_dash = client.get("/api/dashboard/summary", headers=reseller_headers).json()
+        assert r_dash["kpis"]["today_revenue"] == 160000
+        assert all(g["group_name"] == "Storyo" for g in r_dash["groups_breakdown"])
+
+        # Reseller cannot delete transaction (can_delete_transactions=False)
+        tx_id = body["transaction"]["id"]
+        assert client.delete(f"/api/transactions/{tx_id}", headers=reseller_headers).status_code == 403
+    finally:
+        mock_xui._clients = [c for c in mock_xui._clients if c.email != "Storyo_newbuyer"]
+
+
+

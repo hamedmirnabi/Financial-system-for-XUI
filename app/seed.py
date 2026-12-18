@@ -17,6 +17,12 @@ def seed_initial_data(db: Session) -> None:
             AdminUser(
                 username=settings.admin_username,
                 password_hash=hash_password(settings.admin_password),
+                role="admin",
+                allowed_group=None,
+                can_create_clients=True,
+                can_renew_clients=True,
+                can_change_plan=True,
+                can_delete_transactions=True,
                 is_active=True,
             )
         )

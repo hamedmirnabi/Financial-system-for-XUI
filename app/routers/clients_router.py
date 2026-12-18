@@ -8,15 +8,40 @@ from datetime import datetime, timezone
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.orm import Session
 
-from app.auth import get_current_admin
+from app.auth import get_current_admin, is_super_admin
 from app.config import get_settings
 from app.database import get_db
-from app.models import AdminUser, ClientSnapshot, GroupRule, Plan, Transaction
-from app.schemas import ClientOut, RenewClientRequest, TransactionOut
-from app.services.sync_engine import MS_PER_DAY, _aggregate_expiry_ms, normalize_email
+from app.models import AdminUser, ClientSnapshot, GroupRule, Plan, RuntimeSetting, Transaction
+from app.schemas import (
+    ClientOut,
+    ClientShareOut,
+    CreateClientRequest,
+    InboundOut,
+    RenewClientRequest,
+    TransactionOut,
+)
+from app.services.sync_engine import (
+    MS_PER_DAY,
+    _aggregate_expiry_ms,
+    _resolve_client_group,
+    _upsert_snapshot,
+    normalize_email,
+)
 from app.services.xui_client import BYTES_PER_GB, XUIClientError, get_xui_client
 
 router = APIRouter(prefix="/api/clients", tags=["clients"])
+
+
+def _get_effective_sub_base(db: Session, fallback_from_xui: str = "") -> str:
+    row = db.query(RuntimeSetting).filter(RuntimeSetting.key == "xui_sub_base_url").first()
+    if row and row.value.strip():
+        return row.value.strip().rstrip("/") + "/"
+    cfg_url = get_settings().xui_sub_base_url.strip()
+    if cfg_url:
+        return cfg_url.rstrip("/") + "/"
+    if fallback_from_xui:
+        return fallback_from_xui.rstrip("/") + "/"
+    return ""
 
 
 def _group_snapshots_to_out(group_snaps: list[ClientSnapshot], now_ms: int) -> ClientOut:
@@ -65,17 +90,35 @@ def _group_snapshots_to_out(group_snaps: list[ClientSnapshot], now_ms: int) -> C
     )
 
 
+@router.get("/inbounds", response_model=list[InboundOut])
+async def list_available_inbounds(
+    _user: AdminUser = Depends(get_current_admin),
+) -> list[InboundOut]:
+    """Return available inbounds from 3x-ui for the Add Client form."""
+    xui = get_xui_client()
+    try:
+        items = await xui.list_inbounds()
+    except XUIClientError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+    return [InboundOut(**item) for item in items]
+
+
 @router.get("", response_model=list[ClientOut])
 def list_clients(
     search: str = Query(default=""),
     group_name: str = Query(default=""),
     status_filter: str = Query(default="all"),  # all | active | expiring | expired | disabled
-    _admin: AdminUser = Depends(get_current_admin),
+    user: AdminUser = Depends(get_current_admin),
     db: Session = Depends(get_db),
 ) -> list[ClientOut]:
     query = db.query(ClientSnapshot)
-    if group_name:
+
+    # RBAC: Reseller can ONLY see clients in their assigned group
+    if not is_super_admin(user):
+        query = query.filter(ClientSnapshot.group_name == (user.allowed_group or "__NONE__"))
+    elif group_name:
         query = query.filter(ClientSnapshot.group_name == group_name)
+
     if search.strip():
         like = f"%{search.strip()}%"
         query = query.filter(
@@ -106,17 +149,206 @@ def list_clients(
     return results
 
 
+@router.post("")
+async def create_client_with_billing(
+    payload: CreateClientRequest,
+    user: AdminUser = Depends(get_current_admin),
+    db: Session = Depends(get_db),
+) -> dict:
+    """Create a new client on 3x-ui (matching 3x-ui v3.x Add Client), attach to selected inbounds,
+    persist local snapshots atomically (Anti-Duplicate Guard), record a new_client Transaction,
+    and return the created transaction + subscription share info for immediate QR display."""
+    if not is_super_admin(user) and not user.can_create_clients:
+        raise HTTPException(status_code=403, detail="شما دسترسی ساخت کاربر جدید را ندارید.")
+
+    settings = get_settings()
+    email = payload.email.strip()
+    if not email:
+        raise HTTPException(status_code=400, detail="ایمیل / نام کاربر الزامی است.")
+
+    # Resolve group (strictly locked to allowed_group for resellers)
+    if not is_super_admin(user):
+        target_group = (user.allowed_group or "").strip()
+        if not target_group:
+            raise HTTPException(status_code=403, detail="گروهی برای حساب نماینده شما تعریف نشده است.")
+    else:
+        target_group = payload.group_name.strip()
+
+    plan: Plan | None = None
+    if payload.plan_id is not None:
+        plan = db.query(Plan).filter(Plan.id == payload.plan_id).first()
+        if not plan:
+            raise HTTPException(status_code=404, detail="پلن انتخاب‌شده یافت نشد.")
+        # RBAC: Reseller may only use plans of their group or global plans
+        if not is_super_admin(user) and plan.group_id is not None:
+            grp_obj = db.query(GroupRule).filter(GroupRule.id == plan.group_id).first()
+            if not grp_obj or grp_obj.name != target_group:
+                raise HTTPException(status_code=403, detail="دسترسی به این پلن برای گروه شما مجاز نیست.")
+
+    days = payload.custom_days if payload.custom_days is not None else (plan.duration_days if plan else 0)
+    traffic_gb = payload.custom_traffic_gb if payload.custom_traffic_gb is not None else (plan.traffic_gb if plan else 0.0)
+    price = payload.custom_price if payload.custom_price is not None else (plan.price if plan else 0.0)
+    currency = plan.currency if plan else settings.default_currency
+    plan_name = plan.name if plan else "ساخت کاربر جدید"
+
+    now_ms = int(time.time() * 1000)
+    if days == 0:
+        expiry_time_ms = 0
+    elif payload.start_after_first_use:
+        expiry_time_ms = -int(days * MS_PER_DAY)
+    else:
+        expiry_time_ms = now_ms + int(days * MS_PER_DAY)
+
+    total_bytes = int(round(traffic_gb * BYTES_PER_GB)) if traffic_gb > 0 else 0
+
+    xui = get_xui_client()
+    try:
+        created_rows, sub_id = await xui.create_client(
+            email=email,
+            inbound_ids=payload.inbound_ids,
+            expiry_time_ms=expiry_time_ms,
+            total_bytes=total_bytes,
+            limit_ip=payload.limit_ip,
+            hwid_limit=payload.hwid_limit,
+            reset_days=payload.reset_days,
+            group=target_group,
+            comment=payload.comment,
+            tg_id=payload.tg_id,
+            enable=payload.enable,
+            client_uuid=payload.uuid,
+            password=payload.password,
+            sub_id=payload.sub_id,
+            hysteria_auth=payload.hysteria_auth,
+        )
+    except XUIClientError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+    now_dt = datetime.now(timezone.utc)
+    rules = db.query(GroupRule).all()
+    group_match = _resolve_client_group(db, email, target_group, rules)
+
+    # Anti-duplicate guard: persist snapshots immediately
+    primary_uuid = payload.uuid.strip() or email
+    primary_inbound = payload.inbound_ids[0]
+    for remote in created_rows:
+        primary_uuid = remote.client_uuid
+        primary_inbound = remote.inbound_id
+        existing = (
+            db.query(ClientSnapshot)
+            .filter(
+                ClientSnapshot.inbound_id == remote.inbound_id,
+                ClientSnapshot.client_uuid == remote.client_uuid,
+            )
+            .first()
+        )
+        _upsert_snapshot(db, existing, remote, group_match, now_dt)
+
+    payment_status = payload.payment_status
+    if group_match.is_free and payload.custom_price is None:
+        price = 0.0
+        payment_status = "free"
+
+    tx = Transaction(
+        client_uuid=primary_uuid,
+        inbound_id=primary_inbound,
+        email=email,
+        group_name=group_match.group_name,
+        plan_id=plan.id if plan else None,
+        plan_name=plan_name,
+        source="billing_panel",
+        event_type="new_client",
+        delta_days=float(days),
+        delta_gb=float(traffic_gb),
+        target_total_gb=float(traffic_gb),
+        amount=0.0 if payment_status == "free" else float(price),
+        currency=currency,
+        payment_status=payment_status,
+        review_status="confirmed",
+        note=payload.note or f"ساخت کاربر جدید توسط {user.username}",
+        created_at=now_dt,
+        approved_at=now_dt,
+    )
+    db.add(tx)
+    db.commit()
+    db.refresh(tx)
+
+    xui_sub_base = await xui.get_subscription_base_url()
+    sub_base = _get_effective_sub_base(db, xui_sub_base)
+    sub_url = f"{sub_base}{sub_id}" if (sub_base and sub_id) else ""
+
+    return {
+        "transaction": TransactionOut.model_validate(tx),
+        "share": ClientShareOut(
+            email=email,
+            group_name=group_match.group_name,
+            sub_id=sub_id,
+            sub_url=sub_url,
+            sub_base_url=sub_base,
+            has_sub_url=bool(sub_url),
+        ),
+    }
+
+
+@router.get("/{email}/share", response_model=ClientShareOut)
+async def get_client_share(
+    email: str,
+    user: AdminUser = Depends(get_current_admin),
+    db: Session = Depends(get_db),
+) -> ClientShareOut:
+    """Return subscription link & subId for QR code modal."""
+    norm = normalize_email(email)
+    all_snaps = [s for s in db.query(ClientSnapshot).all() if normalize_email(s.email) == norm]
+    if not all_snaps:
+        raise HTTPException(status_code=404, detail="کاربر یافت نشد.")
+
+    primary = all_snaps[0]
+    if not is_super_admin(user) and primary.group_name != (user.allowed_group or "__NONE__"):
+        raise HTTPException(status_code=403, detail="دسترسی به این کاربر برای گروه شما مجاز نیست.")
+
+    # Extract subId from local snapshot first, then fall back to live 3x-ui query
+    sub_id = ""
+    for s in all_snaps:
+        try:
+            raw = json.loads(s.raw_client_json or "{}")
+            sid = str(raw.get("subId") or raw.get("sub_id") or "").strip()
+            if sid:
+                sub_id = sid
+                break
+        except ValueError:
+            pass
+
+    xui = get_xui_client()
+    if not sub_id:
+        sub_id = await xui.get_client_sub_id(primary.email)
+
+    xui_sub_base = await xui.get_subscription_base_url()
+    sub_base = _get_effective_sub_base(db, xui_sub_base)
+    sub_url = f"{sub_base}{sub_id}" if (sub_base and sub_id) else ""
+
+    return ClientShareOut(
+        email=primary.email,
+        group_name=primary.group_name,
+        sub_id=sub_id,
+        sub_url=sub_url,
+        sub_base_url=sub_base,
+        has_sub_url=bool(sub_url),
+    )
+
+
 @router.post("/{client_uuid}/renew", response_model=TransactionOut)
 async def renew_client(
     client_uuid: str,
     payload: RenewClientRequest,
     inbound_id: int | None = Query(default=None),
-    _admin: AdminUser = Depends(get_current_admin),
+    user: AdminUser = Depends(get_current_admin),
     db: Session = Depends(get_db),
 ) -> TransactionOut:
     """Billing-First 1-click renewal: updates ALL inbounds belonging to the user's email
     in 3x-ui, updates all local snapshots atomically (preventing Auto-Sync duplicates),
     and records ONE confirmed transaction."""
+    if not is_super_admin(user) and not user.can_renew_clients:
+        raise HTTPException(status_code=403, detail="شما دسترسی تمدید کاربران را ندارید.")
+
     settings = get_settings()
     q = db.query(ClientSnapshot).filter(ClientSnapshot.client_uuid == client_uuid)
     if inbound_id is not None:
@@ -125,7 +357,10 @@ async def renew_client(
     if not primary_snap:
         raise HTTPException(status_code=404, detail="کاربر در لیست همگام‌سازی‌شده یافت نشد.")
 
-    # Gather all inbound snapshots belonging to this same user email
+    # RBAC: Reseller can ONLY renew clients belonging to their allowed_group
+    if not is_super_admin(user) and primary_snap.group_name != (user.allowed_group or "__NONE__"):
+        raise HTTPException(status_code=403, detail="شما فقط مجاز به تمدید کاربران گروه خود هستید.")
+
     norm_email = normalize_email(primary_snap.email)
     all_snaps = [
         s for s in db.query(ClientSnapshot).all() if normalize_email(s.email) == norm_email
@@ -138,6 +373,10 @@ async def renew_client(
         plan = db.query(Plan).filter(Plan.id == payload.plan_id).first()
         if not plan:
             raise HTTPException(status_code=404, detail="پلن انتخاب‌شده یافت نشد.")
+        if not is_super_admin(user) and plan.group_id is not None:
+            grp_obj = db.query(GroupRule).filter(GroupRule.id == plan.group_id).first()
+            if not grp_obj or grp_obj.name != user.allowed_group:
+                raise HTTPException(status_code=403, detail="دسترسی به این پلن برای گروه شما مجاز نیست.")
 
     days = payload.custom_days if payload.custom_days is not None else (plan.duration_days if plan else None)
     traffic_gb = payload.custom_traffic_gb if payload.custom_traffic_gb is not None else (plan.traffic_gb if plan else None)
@@ -194,7 +433,6 @@ async def renew_client(
         except XUIClientError as exc:
             raise HTTPException(status_code=502, detail=str(exc)) from exc
 
-        # Anti-duplicate guard: sync every inbound snapshot immediately
         snap.expiry_time_ms = updated_remote.expiry_time_ms
         snap.total_bytes = updated_remote.total_bytes
         snap.used_bytes = updated_remote.used_bytes
@@ -221,7 +459,7 @@ async def renew_client(
         currency=currency,
         payment_status=payment_status,
         review_status="confirmed",
-        note=(payload.note or "تمدید تک‌کلیکی از پنل مالی") + inbounds_note,
+        note=(payload.note or f"تمدید تک‌کلیکی توسط {user.username}") + inbounds_note,
         created_at=now_dt,
         approved_at=now_dt,
     )

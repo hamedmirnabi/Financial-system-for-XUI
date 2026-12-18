@@ -5,7 +5,7 @@ from datetime import datetime, timezone
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
 
-from app.auth import get_current_admin
+from app.auth import get_current_admin, is_super_admin, require_super_admin
 from app.config import get_settings
 from app.database import get_db
 from app.models import AdminUser, ClientSnapshot, GroupRule, Plan, RuntimeSetting, SyncLog
@@ -29,17 +29,20 @@ router = APIRouter(prefix="/api", tags=["settings"])
 # --- Groups ---
 @router.get("/groups", response_model=list[GroupRuleOut])
 def list_groups(
-    _admin: AdminUser = Depends(get_current_admin),
+    user: AdminUser = Depends(get_current_admin),
     db: Session = Depends(get_db),
 ) -> list[GroupRuleOut]:
-    rows = db.query(GroupRule).order_by(GroupRule.priority.asc(), GroupRule.id.asc()).all()
+    q = db.query(GroupRule)
+    if not is_super_admin(user):
+        q = q.filter(GroupRule.name == (user.allowed_group or "__NONE__"))
+    rows = q.order_by(GroupRule.priority.asc(), GroupRule.id.asc()).all()
     return [GroupRuleOut.model_validate(r) for r in rows]
 
 
 @router.post("/groups", response_model=GroupRuleOut)
 def create_group(
     payload: GroupRuleCreate,
-    _admin: AdminUser = Depends(get_current_admin),
+    _admin: AdminUser = Depends(require_super_admin),
     db: Session = Depends(get_db),
 ) -> GroupRuleOut:
     exists = db.query(GroupRule).filter(GroupRule.name == payload.name.strip()).first()
@@ -64,7 +67,7 @@ def create_group(
 def update_group(
     group_id: int,
     payload: GroupRuleUpdate,
-    _admin: AdminUser = Depends(get_current_admin),
+    _admin: AdminUser = Depends(require_super_admin),
     db: Session = Depends(get_db),
 ) -> GroupRuleOut:
     rule = db.query(GroupRule).filter(GroupRule.id == group_id).first()
@@ -82,7 +85,7 @@ def update_group(
 @router.delete("/groups/{group_id}")
 def delete_group(
     group_id: int,
-    _admin: AdminUser = Depends(get_current_admin),
+    _admin: AdminUser = Depends(require_super_admin),
     db: Session = Depends(get_db),
 ) -> dict:
     rule = db.query(GroupRule).filter(GroupRule.id == group_id).first()
@@ -96,7 +99,7 @@ def delete_group(
 
 @router.get("/groups/preview")
 def preview_group_matching(
-    _admin: AdminUser = Depends(get_current_admin),
+    _admin: AdminUser = Depends(require_super_admin),
     db: Session = Depends(get_db),
 ) -> dict:
     rules = db.query(GroupRule).all()
@@ -117,17 +120,38 @@ def _plan_to_out(plan: Plan) -> PlanOut:
 
 @router.get("/plans", response_model=list[PlanOut])
 def list_plans(
-    _admin: AdminUser = Depends(get_current_admin),
+    user: AdminUser = Depends(get_current_admin),
     db: Session = Depends(get_db),
 ) -> list[PlanOut]:
-    rows = db.query(Plan).order_by(Plan.group_id.asc().nullsfirst(), Plan.duration_days.asc(), Plan.traffic_gb.asc()).all()
-    return [_plan_to_out(r) for r in rows]
+    if is_super_admin(user):
+        rows = db.query(Plan).order_by(Plan.group_id.asc().nullsfirst(), Plan.duration_days.asc(), Plan.traffic_gb.asc()).all()
+        return [_plan_to_out(r) for r in rows]
+
+    # Reseller: see dedicated active plans for their group; if none defined, fall back to active global plans
+    grp = db.query(GroupRule).filter(GroupRule.name == (user.allowed_group or "__NONE__")).first()
+    if grp:
+        grp_plans = (
+            db.query(Plan)
+            .filter(Plan.group_id == grp.id, Plan.is_active.is_(True))
+            .order_by(Plan.duration_days.asc(), Plan.traffic_gb.asc())
+            .all()
+        )
+        if grp_plans:
+            return [_plan_to_out(r) for r in grp_plans]
+
+    global_plans = (
+        db.query(Plan)
+        .filter(Plan.group_id.is_(None), Plan.is_active.is_(True))
+        .order_by(Plan.duration_days.asc(), Plan.traffic_gb.asc())
+        .all()
+    )
+    return [_plan_to_out(r) for r in global_plans]
 
 
 @router.post("/plans", response_model=PlanOut)
 def create_plan(
     payload: PlanCreate,
-    _admin: AdminUser = Depends(get_current_admin),
+    _admin: AdminUser = Depends(require_super_admin),
     db: Session = Depends(get_db),
 ) -> PlanOut:
     if payload.group_id is not None:
@@ -144,7 +168,7 @@ def create_plan(
 def update_plan(
     plan_id: int,
     payload: PlanUpdate,
-    _admin: AdminUser = Depends(get_current_admin),
+    _admin: AdminUser = Depends(require_super_admin),
     db: Session = Depends(get_db),
 ) -> PlanOut:
     plan = db.query(Plan).filter(Plan.id == plan_id).first()
@@ -164,7 +188,7 @@ def update_plan(
 @router.delete("/plans/{plan_id}")
 def delete_plan(
     plan_id: int,
-    _admin: AdminUser = Depends(get_current_admin),
+    _admin: AdminUser = Depends(require_super_admin),
     db: Session = Depends(get_db),
 ) -> dict:
     plan = db.query(Plan).filter(Plan.id == plan_id).first()
@@ -180,9 +204,11 @@ def get_runtime_sync_config(db: Session) -> dict:
     settings = get_settings()
     enabled_row = db.query(RuntimeSetting).filter(RuntimeSetting.key == "sync_enabled").first()
     interval_row = db.query(RuntimeSetting).filter(RuntimeSetting.key == "sync_interval_seconds").first()
+    sub_base_row = db.query(RuntimeSetting).filter(RuntimeSetting.key == "xui_sub_base_url").first()
     return {
         "sync_enabled": (enabled_row.value.lower() == "true") if enabled_row else settings.sync_enabled,
         "sync_interval_seconds": int(interval_row.value) if interval_row else settings.sync_interval_seconds,
+        "xui_sub_base_url": sub_base_row.value if sub_base_row else settings.xui_sub_base_url,
         "xui_base_url": "mock://3x-ui" if settings.xui_mock_mode else settings.xui_base_url,
         "xui_mock_mode": settings.xui_mock_mode,
         "auth_mode": "mock" if settings.xui_mock_mode else ("bearer_token" if settings.xui_api_token else "cookie_login"),
@@ -191,7 +217,7 @@ def get_runtime_sync_config(db: Session) -> dict:
 
 @router.get("/sync/status")
 def sync_status(
-    _admin: AdminUser = Depends(get_current_admin),
+    _admin: AdminUser = Depends(require_super_admin),
     db: Session = Depends(get_db),
 ) -> dict:
     cfg = get_runtime_sync_config(db)
@@ -202,36 +228,35 @@ def sync_status(
     }
 
 
+def _upsert_runtime_setting(db: Session, key: str, val: str, now: datetime) -> None:
+    row = db.query(RuntimeSetting).filter(RuntimeSetting.key == key).first()
+    if row:
+        row.value = val
+        row.updated_at = now
+    else:
+        db.add(RuntimeSetting(key=key, value=val, updated_at=now))
+
+
 @router.put("/sync/settings")
 def update_sync_settings(
     payload: SyncSettingsUpdate,
-    _admin: AdminUser = Depends(get_current_admin),
+    _admin: AdminUser = Depends(require_super_admin),
     db: Session = Depends(get_db),
 ) -> dict:
     now = datetime.now(timezone.utc)
     if payload.sync_enabled is not None:
-        row = db.query(RuntimeSetting).filter(RuntimeSetting.key == "sync_enabled").first()
-        val = "true" if payload.sync_enabled else "false"
-        if row:
-            row.value = val
-            row.updated_at = now
-        else:
-            db.add(RuntimeSetting(key="sync_enabled", value=val, updated_at=now))
+        _upsert_runtime_setting(db, "sync_enabled", "true" if payload.sync_enabled else "false", now)
     if payload.sync_interval_seconds is not None:
-        row = db.query(RuntimeSetting).filter(RuntimeSetting.key == "sync_interval_seconds").first()
-        val = str(payload.sync_interval_seconds)
-        if row:
-            row.value = val
-            row.updated_at = now
-        else:
-            db.add(RuntimeSetting(key="sync_interval_seconds", value=val, updated_at=now))
+        _upsert_runtime_setting(db, "sync_interval_seconds", str(payload.sync_interval_seconds), now)
+    if payload.xui_sub_base_url is not None:
+        _upsert_runtime_setting(db, "xui_sub_base_url", payload.xui_sub_base_url.strip(), now)
     db.commit()
     return {"ok": True, "config": get_runtime_sync_config(db)}
 
 
 @router.post("/sync/run", response_model=SyncLogOut)
 async def trigger_sync(
-    _admin: AdminUser = Depends(get_current_admin),
+    _admin: AdminUser = Depends(require_super_admin),
     db: Session = Depends(get_db),
 ) -> SyncLogOut:
     xui = get_xui_client()
@@ -241,7 +266,7 @@ async def trigger_sync(
 
 @router.post("/sync/test-connection")
 async def test_xui_connection(
-    _admin: AdminUser = Depends(get_current_admin),
+    _admin: AdminUser = Depends(require_super_admin),
 ) -> dict:
     xui = get_xui_client()
     try:

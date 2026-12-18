@@ -49,14 +49,31 @@ def ensure_sqlite_migrations(db_engine) -> None:
     if not str(db_engine.url).startswith("sqlite"):
         return
     with db_engine.begin() as conn:
-        cols = {
+        snap_cols = {
             row[1]
             for row in conn.exec_driver_sql("PRAGMA table_info(client_snapshots)").fetchall()
         }
-        if cols and "native_group" not in cols:
+        if snap_cols and "native_group" not in snap_cols:
             conn.exec_driver_sql(
                 "ALTER TABLE client_snapshots ADD COLUMN native_group VARCHAR(64) NOT NULL DEFAULT ''"
             )
+
+        user_cols = {
+            row[1]
+            for row in conn.exec_driver_sql("PRAGMA table_info(admin_users)").fetchall()
+        }
+        if user_cols:
+            migrations = [
+                ("role", "ALTER TABLE admin_users ADD COLUMN role VARCHAR(24) NOT NULL DEFAULT 'admin'"),
+                ("allowed_group", "ALTER TABLE admin_users ADD COLUMN allowed_group VARCHAR(64)"),
+                ("can_create_clients", "ALTER TABLE admin_users ADD COLUMN can_create_clients BOOLEAN NOT NULL DEFAULT 1"),
+                ("can_renew_clients", "ALTER TABLE admin_users ADD COLUMN can_renew_clients BOOLEAN NOT NULL DEFAULT 1"),
+                ("can_change_plan", "ALTER TABLE admin_users ADD COLUMN can_change_plan BOOLEAN NOT NULL DEFAULT 1"),
+                ("can_delete_transactions", "ALTER TABLE admin_users ADD COLUMN can_delete_transactions BOOLEAN NOT NULL DEFAULT 1"),
+            ]
+            for col_name, ddl in migrations:
+                if col_name not in user_cols:
+                    conn.exec_driver_sql(ddl)
 
 
 def get_db() -> Generator[Session, None, None]:

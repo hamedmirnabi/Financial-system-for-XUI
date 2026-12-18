@@ -3,12 +3,13 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>xui-billing | سیستم مالی و تمدید 3x-ui</title>
+  <title>xui-billing | سیستم مالی و مدیریت 3x-ui</title>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Vazirmatn:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
   <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.7/dist/chart.umd.min.js"></script>
-  <link rel="stylesheet" href="/static/styles.css?v=2" />
+  <script src="https://cdn.jsdelivr.net/npm/qrcodejs@1.0.0/qrcode.min.js"></script>
+  <link rel="stylesheet" href="/static/styles.css?v=5" />
 </head>
 <body>
   <!-- Login View -->
@@ -18,7 +19,7 @@
         <div class="logo-dot"></div>
         <div>
           <h1>xui-billing</h1>
-          <p>مدیریت مالی، تمدید تک‌کلیکی و رصد خودکار 3x-ui</p>
+          <p>مدیریت مالی، فروش و نمایندگی 3x-ui</p>
         </div>
       </div>
       <form id="login-form">
@@ -54,33 +55,55 @@
         <button class="nav-item" data-tab="clients">
           <span>کاربران و تمدید سریع</span>
         </button>
-        <button class="nav-item" data-tab="pending">
+        <button class="nav-item" data-tab="pending" data-admin-only="true">
           <span>نیاز به تأیید</span>
           <span id="pending-badge" class="badge badge-warn hidden">0</span>
         </button>
         <button class="nav-item" data-tab="transactions">
           <span>تراکنش‌ها و تسویه‌حساب</span>
         </button>
-        <button class="nav-item" data-tab="plans">
+        <button class="nav-item" data-tab="plans" data-admin-only="true">
           <span>پلن‌ها و گروه‌ها</span>
         </button>
-        <button class="nav-item" data-tab="settings">
+        <button class="nav-item" data-tab="users" data-admin-only="true">
+          <span>کاربران پنل و نمایندگان</span>
+        </button>
+        <button class="nav-item" data-tab="settings" data-admin-only="true">
           <span>همگام‌سازی و تنظیمات</span>
         </button>
       </nav>
 
       <div class="sidebar-footer">
-        <button id="btn-quick-sync" class="btn btn-secondary btn-full">همگام‌سازی فوری</button>
-        <button id="btn-logout" class="btn btn-ghost btn-full">خروج</button>
+        <button id="btn-quick-sync" class="btn btn-secondary btn-full" data-admin-only="true">همگام‌سازی فوری</button>
+        <div class="sidebar-version">نسخه 3.0</div>
       </div>
     </aside>
 
     <main class="main-content">
       <header class="topbar">
-        <h2 id="page-title">داشبورد مالی</h2>
+        <div class="topbar-right">
+          <h2 id="page-title">داشبورد مالی</h2>
+          <span id="role-scope-badge" class="badge badge-info hidden"></span>
+        </div>
         <div class="topbar-meta">
           <span id="last-sync-pill" class="pill">آخرین همگام‌سازی: —</span>
-          <span id="admin-name-pill" class="pill pill-accent">admin</span>
+
+          <!-- Clickable User Profile Dropdown -->
+          <div class="user-menu-wrap">
+            <button id="user-menu-btn" type="button" class="user-menu-btn">
+              <span class="user-avatar" id="user-avatar-letter">A</span>
+              <span id="admin-name-pill">admin</span>
+              <span class="caret">▾</span>
+            </button>
+            <div id="user-dropdown" class="user-dropdown hidden">
+              <div class="user-dropdown-head">
+                <strong id="dd-username">admin</strong>
+                <span class="muted" id="dd-role-label">مدیر کل</span>
+              </div>
+              <button type="button" id="btn-open-account" class="dropdown-item">تنظیمات کاربری و رمز عبور</button>
+              <button type="button" id="btn-logout" class="dropdown-item dropdown-danger">خروج از حساب</button>
+            </div>
+          </div>
         </div>
       </header>
 
@@ -103,7 +126,7 @@
             <div class="kpi-value" id="kpi-prev-month">—</div>
           </div>
           <div class="kpi-card kpi-clickable" data-drilldown="unpaid">
-            <div class="kpi-label">بدهی پرداخت‌نشده / مانده گروه‌ها <span class="kpi-hint">جزئیات ↗</span></div>
+            <div class="kpi-label">بدهی پرداخت‌نشده / مانده <span class="kpi-hint">جزئیات ↗</span></div>
             <div class="kpi-value text-warn" id="kpi-balance">—</div>
             <div class="kpi-sub" id="kpi-unpaid-sub">—</div>
           </div>
@@ -142,7 +165,7 @@
                     <th>بدهکار</th>
                     <th>تسویه‌شده</th>
                     <th>مانده</th>
-                    <th>عملیات</th>
+                    <th data-admin-only="true">عملیات</th>
                   </tr>
                 </thead>
                 <tbody id="groups-breakdown-body"></tbody>
@@ -154,6 +177,7 @@
         <div class="card mt-16">
           <div class="card-header">
             <h3>کاربران نزدیک به انقضا (۱۴ روز آینده)</h3>
+            <span class="muted" id="expiring-page-summary">—</span>
           </div>
           <div class="table-wrap">
             <table>
@@ -171,6 +195,7 @@
               <tbody id="expiring-clients-body"></tbody>
             </table>
           </div>
+          <div id="expiring-pagination" class="pagination-bar"></div>
         </div>
       </section>
 
@@ -186,6 +211,13 @@
             <option value="expired">منقضی / اتمام حجم</option>
             <option value="disabled">غیرفعال</option>
           </select>
+          <select id="client-page-size" title="تعداد در هر صفحه">
+            <option value="10" selected>۱۰ در صفحه</option>
+            <option value="25">۲۵ در صفحه</option>
+            <option value="50">۵۰ در صفحه</option>
+            <option value="100">۱۰۰ در صفحه</option>
+          </select>
+          <button id="btn-create-client" class="btn btn-primary">+ ساخت کاربر جدید</button>
           <button id="btn-refresh-clients" class="btn btn-secondary">بروزرسانی</button>
         </div>
 
@@ -196,21 +228,22 @@
                 <tr>
                   <th>کاربر (Email)</th>
                   <th>گروه</th>
-                  <th>اینباند</th>
+                  <th>اینباندها</th>
                   <th>مانده (روز)</th>
                   <th>مصرف / کل</th>
                   <th>وضعیت</th>
-                  <th>تمدید سریع</th>
+                  <th>عملیات</th>
                 </tr>
               </thead>
               <tbody id="clients-table-body"></tbody>
             </table>
           </div>
+          <div id="clients-pagination" class="pagination-bar"></div>
         </div>
       </section>
 
-      <!-- TAB: Pending Review -->
-      <section id="tab-pending" class="tab-panel">
+      <!-- TAB: Pending Review (Admin Only) -->
+      <section id="tab-pending" class="tab-panel" data-admin-only="true">
         <div class="card">
           <div class="card-header">
             <h3>تغییرات دستی نیازمند تأیید</h3>
@@ -251,7 +284,7 @@
           <input id="tx-date-from" type="date" title="از تاریخ" />
           <input id="tx-date-to" type="date" title="تا تاریخ" />
           <button id="btn-tx-clear-filters" class="btn btn-ghost">پاک کردن فیلترها</button>
-          <button id="btn-manual-tx" class="btn btn-primary">+ تراکنش دستی</button>
+          <button id="btn-manual-tx" class="btn btn-primary" data-admin-only="true">+ تراکنش دستی</button>
           <button id="btn-export-xlsx" class="btn btn-secondary">خروجی Excel</button>
           <button id="btn-export-csv" class="btn btn-secondary">خروجی CSV</button>
         </div>
@@ -287,7 +320,7 @@
         <div class="card mt-16">
           <div class="card-header">
             <h3>تاریخچه تسویه‌حساب با گروه‌ها / نمایندگان</h3>
-            <button id="btn-open-settlement" class="btn btn-primary btn-sm">+ ثبت تسویه‌حساب</button>
+            <button id="btn-open-settlement" class="btn btn-primary btn-sm" data-admin-only="true">+ ثبت تسویه‌حساب</button>
           </div>
           <div class="table-wrap">
             <table>
@@ -298,7 +331,7 @@
                   <th>گروه / نماینده</th>
                   <th>مبلغ تسویه</th>
                   <th>توضیحات</th>
-                  <th>حذف</th>
+                  <th data-admin-only="true">حذف</th>
                 </tr>
               </thead>
               <tbody id="settlements-table-body"></tbody>
@@ -307,8 +340,8 @@
         </div>
       </section>
 
-      <!-- TAB: Plans & Groups -->
-      <section id="tab-plans" class="tab-panel">
+      <!-- TAB: Plans & Groups (Admin Only) -->
+      <section id="tab-plans" class="tab-panel" data-admin-only="true">
         <div class="grid-2">
           <div class="card">
             <div class="card-header">
@@ -354,12 +387,40 @@
         </div>
       </section>
 
-      <!-- TAB: Settings & Sync -->
-      <section id="tab-settings" class="tab-panel">
+      <!-- TAB: Panel Users & Resellers (Admin Only) -->
+      <section id="tab-users" class="tab-panel" data-admin-only="true">
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h3>مدیریت کاربران پنل و نمایندگان</h3>
+              <span class="muted">هر نماینده فقط کاربران، پلن‌ها و حساب مالی گروه اختصاصی خودش را می‌بیند.</span>
+            </div>
+            <button id="btn-new-panel-user" class="btn btn-primary btn-sm">+ ساخت کاربر / نماینده</button>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>نام کاربری</th>
+                  <th>نقش</th>
+                  <th>گروه مجاز</th>
+                  <th>دسترسی‌ها</th>
+                  <th>وضعیت</th>
+                  <th>عملیات</th>
+                </tr>
+              </thead>
+              <tbody id="panel-users-body"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB: Settings & Sync (Admin Only) -->
+      <section id="tab-settings" class="tab-panel" data-admin-only="true">
         <div class="grid-2">
           <div class="card">
             <div class="card-header">
-              <h3>تنظیمات همگام‌سازی خودکار (Auto-Sync)</h3>
+              <h3>تنظیمات همگام‌سازی و لینک اشتراک (Subscription)</h3>
             </div>
             <div class="form-body">
               <div class="info-row">
@@ -380,6 +441,10 @@
                 <label for="cfg-sync-interval">بازه رصد (ثانیه، حداقل ۳۰)</label>
                 <input id="cfg-sync-interval" type="number" min="30" max="3600" value="120" />
               </div>
+              <div class="form-group">
+                <label for="cfg-sub-base-url">آدرس پایه لینک اشتراک (اختیاری — برای QR کد)</label>
+                <input id="cfg-sub-base-url" type="text" dir="ltr" placeholder="https://sub.yourdomain.com:2096/sub/" />
+              </div>
               <div class="btn-row">
                 <button id="btn-save-sync-cfg" class="btn btn-primary">ذخیره تنظیمات</button>
                 <button id="btn-test-xui" class="btn btn-secondary">تست اتصال به 3x-ui</button>
@@ -390,7 +455,7 @@
 
           <div class="card">
             <div class="card-header">
-              <h3>تغییر رمز عبور ادمین</h3>
+              <h3>تغییر رمز عبور حساب فعلی</h3>
             </div>
             <form id="change-password-form" class="form-body">
               <div class="form-group">
@@ -441,6 +506,6 @@
     </div>
   </div>
 
-  <script src="/static/app.js?v=4"></script>
+  <script src="/static/app.js?v=5"></script>
 </body>
 </html>

@@ -12,7 +12,7 @@ from openpyxl import Workbook
 from openpyxl.styles import Alignment, Font, PatternFill
 from sqlalchemy.orm import Session
 
-from app.auth import get_current_admin
+from app.auth import get_current_admin, is_super_admin, require_super_admin
 from app.config import get_settings
 from app.database import get_db
 from app.models import AdminUser, ClientSnapshot, GroupRule, Plan, Settlement, Transaction
@@ -101,14 +101,15 @@ def list_transactions(
     date_from: str = Query(default=""),
     date_to: str = Query(default=""),
     limit: int = Query(default=200, ge=1, le=2000),
-    _admin: AdminUser = Depends(get_current_admin),
+    user: AdminUser = Depends(get_current_admin),
     db: Session = Depends(get_db),
 ) -> list[TransactionOut]:
+    effective_group = group_name if is_super_admin(user) else (user.allowed_group or "__NONE__")
     query = _apply_tx_filters(
         db.query(Transaction),
         review_status=review_status,
         payment_status=payment_status,
-        group_name=group_name,
+        group_name=effective_group,
         plan_id=plan_id,
         plan_name=plan_name,
         source=source,
@@ -123,7 +124,7 @@ def list_transactions(
 @router.post("/manual", response_model=TransactionOut)
 def create_manual_transaction(
     payload: ManualTransactionCreate,
-    _admin: AdminUser = Depends(get_current_admin),
+    _admin: AdminUser = Depends(require_super_admin),
     db: Session = Depends(get_db),
 ) -> TransactionOut:
     plan_name = "ثبت دستی"
@@ -162,7 +163,7 @@ def create_manual_transaction(
 def approve_transaction(
     tx_id: int,
     payload: ApproveTransactionRequest,
-    _admin: AdminUser = Depends(get_current_admin),
+    _admin: AdminUser = Depends(require_super_admin),
     db: Session = Depends(get_db),
 ) -> TransactionOut:
     tx = db.query(Transaction).filter(Transaction.id == tx_id).first()
@@ -199,7 +200,7 @@ def approve_transaction(
 def reject_transaction(
     tx_id: int,
     payload: RejectTransactionRequest,
-    _admin: AdminUser = Depends(get_current_admin),
+    _admin: AdminUser = Depends(require_super_admin),
     db: Session = Depends(get_db),
 ) -> TransactionOut:
     tx = db.query(Transaction).filter(Transaction.id == tx_id).first()
@@ -219,12 +220,14 @@ def reject_transaction(
 def update_payment_status(
     tx_id: int,
     payload: UpdatePaymentStatusRequest,
-    _admin: AdminUser = Depends(get_current_admin),
+    user: AdminUser = Depends(get_current_admin),
     db: Session = Depends(get_db),
 ) -> TransactionOut:
     tx = db.query(Transaction).filter(Transaction.id == tx_id).first()
     if not tx:
         raise HTTPException(status_code=404, detail="تراکنش یافت نشد.")
+    if not is_super_admin(user) and tx.group_name != (user.allowed_group or "__NONE__"):
+        raise HTTPException(status_code=403, detail="دسترسی به تراکنش این گروه مجاز نیست.")
     tx.payment_status = payload.payment_status
     if payload.payment_status == "free":
         tx.amount = 0.0
@@ -237,15 +240,20 @@ def update_payment_status(
 async def change_transaction_plan(
     tx_id: int,
     payload: ChangeTransactionPlanRequest,
-    _admin: AdminUser = Depends(get_current_admin),
+    user: AdminUser = Depends(get_current_admin),
     db: Session = Depends(get_db),
 ) -> TransactionOut:
     """Change the plan of an existing transaction/invoice AND apply the new duration/quota
     to the user on 3x-ui, updating local snapshots atomically so Auto-Sync never duplicates it."""
+    if not is_super_admin(user) and not user.can_change_plan:
+        raise HTTPException(status_code=403, detail="شما دسترسی تغییر پلن را ندارید.")
+
     settings = get_settings()
     tx = db.query(Transaction).filter(Transaction.id == tx_id).first()
     if not tx:
         raise HTTPException(status_code=404, detail="تراکنش یافت نشد.")
+    if not is_super_admin(user) and tx.group_name != (user.allowed_group or "__NONE__"):
+        raise HTTPException(status_code=403, detail="دسترسی به تراکنش این گروه مجاز نیست.")
 
     plan: Plan | None = None
     if payload.plan_id is not None:
@@ -349,12 +357,16 @@ async def change_transaction_plan(
 @router.delete("/{tx_id}")
 def delete_transaction(
     tx_id: int,
-    _admin: AdminUser = Depends(get_current_admin),
+    user: AdminUser = Depends(get_current_admin),
     db: Session = Depends(get_db),
 ) -> dict:
+    if not is_super_admin(user) and not user.can_delete_transactions:
+        raise HTTPException(status_code=403, detail="شما دسترسی حذف فاکتور را ندارید.")
     tx = db.query(Transaction).filter(Transaction.id == tx_id).first()
     if not tx:
         raise HTTPException(status_code=404, detail="تراکنش یافت نشد.")
+    if not is_super_admin(user) and tx.group_name != (user.allowed_group or "__NONE__"):
+        raise HTTPException(status_code=403, detail="دسترسی به تراکنش این گروه مجاز نیست.")
     db.delete(tx)
     db.commit()
     return {"ok": True}
@@ -367,12 +379,13 @@ def list_settlements(
     search: str = Query(default=""),
     date_from: str = Query(default=""),
     date_to: str = Query(default=""),
-    _admin: AdminUser = Depends(get_current_admin),
+    user: AdminUser = Depends(get_current_admin),
     db: Session = Depends(get_db),
 ) -> list[SettlementOut]:
+    effective_group = group_name if is_super_admin(user) else (user.allowed_group or "__NONE__")
     q = db.query(Settlement)
-    if group_name:
-        q = q.filter(Settlement.group_name == group_name)
+    if effective_group:
+        q = q.filter(Settlement.group_name == effective_group)
     if search.strip():
         like = f"%{search.strip()}%"
         q = q.filter((Settlement.group_name.ilike(like)) | (Settlement.note.ilike(like)))
@@ -389,7 +402,7 @@ def list_settlements(
 @router.post("/settlements", response_model=SettlementOut)
 def create_settlement(
     payload: SettlementCreate,
-    _admin: AdminUser = Depends(get_current_admin),
+    _admin: AdminUser = Depends(require_super_admin),
     db: Session = Depends(get_db),
 ) -> SettlementOut:
     st = Settlement(
@@ -408,7 +421,7 @@ def create_settlement(
 @router.delete("/settlements/{settlement_id}")
 def delete_settlement(
     settlement_id: int,
-    _admin: AdminUser = Depends(get_current_admin),
+    _admin: AdminUser = Depends(require_super_admin),
     db: Session = Depends(get_db),
 ) -> dict:
     st = db.query(Settlement).filter(Settlement.id == settlement_id).first()
@@ -430,14 +443,15 @@ def export_transactions(
     search: str = Query(default=""),
     date_from: str = Query(default=""),
     date_to: str = Query(default=""),
-    _admin: AdminUser = Depends(get_current_admin),
+    user: AdminUser = Depends(get_current_admin),
     db: Session = Depends(get_db),
 ):
+    effective_group = group_name if is_super_admin(user) else (user.allowed_group or "__NONE__")
     query = _apply_tx_filters(
         db.query(Transaction),
         review_status=review_status,
         payment_status=payment_status,
-        group_name=group_name,
+        group_name=effective_group,
         plan_id=plan_id,
         search=search,
         date_from=date_from,

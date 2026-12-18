@@ -31,6 +31,7 @@ class Settings(BaseSettings):
 
     # 3x-ui Panel Connection
     xui_base_url: str = "http://127.0.0.1:2053"
+    xui_sub_base_url: str = ""
     xui_api_token: str = ""
     xui_username: str = ""
     xui_password: str = ""

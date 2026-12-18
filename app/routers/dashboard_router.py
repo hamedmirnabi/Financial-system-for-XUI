@@ -7,7 +7,7 @@ from datetime import datetime, timedelta, timezone
 from fastapi import APIRouter, Depends, Query
 from sqlalchemy.orm import Session
 
-from app.auth import get_current_admin
+from app.auth import get_current_admin, is_super_admin
 from app.config import get_settings
 from app.database import get_db
 from app.models import AdminUser, ClientSnapshot, GroupRule, Plan, Settlement, SyncLog, Transaction
@@ -37,7 +37,7 @@ def _ensure_utc(dt: datetime) -> datetime:
 @router.get("/summary")
 def get_dashboard_summary(
     forecast_days: int = Query(default=14, ge=1, le=90),
-    _admin: AdminUser = Depends(get_current_admin),
+    user: AdminUser = Depends(get_current_admin),
     db: Session = Depends(get_db),
 ) -> dict:
     settings = get_settings()
@@ -46,12 +46,25 @@ def get_dashboard_summary(
     month_start = _start_of_month(now)
     prev_month_start, prev_month_end = _prev_month_bounds(now)
 
-    confirmed_txs = (
-        db.query(Transaction)
-        .filter(Transaction.review_status == "confirmed", Transaction.payment_status != "free")
-        .all()
+    scoped_group = None if is_super_admin(user) else (user.allowed_group or "__NONE__")
+
+    tx_q = db.query(Transaction).filter(
+        Transaction.review_status == "confirmed", Transaction.payment_status != "free"
     )
-    pending_count = db.query(Transaction).filter(Transaction.review_status == "pending_review").count()
+    pending_q = db.query(Transaction).filter(Transaction.review_status == "pending_review")
+    st_q = db.query(Settlement)
+    snap_q = db.query(ClientSnapshot)
+    rule_q = db.query(GroupRule)
+
+    if scoped_group is not None:
+        tx_q = tx_q.filter(Transaction.group_name == scoped_group)
+        pending_q = pending_q.filter(Transaction.group_name == scoped_group)
+        st_q = st_q.filter(Settlement.group_name == scoped_group)
+        snap_q = snap_q.filter(ClientSnapshot.group_name == scoped_group)
+        rule_q = rule_q.filter(GroupRule.name == scoped_group)
+
+    confirmed_txs = tx_q.all()
+    pending_count = pending_q.count()
 
     today_revenue = 0.0
     this_month_revenue = 0.0
@@ -82,7 +95,6 @@ def get_dashboard_summary(
         group_tx_count[tx.group_name] += 1
 
         if tx.payment_status == "paid":
-            # Only PAID transactions count toward real-time revenue KPIs and charts
             total_revenue += amt
             group_paid_revenue[tx.group_name] += amt
             if tx_dt >= today_start:
@@ -100,14 +112,14 @@ def get_dashboard_summary(
             group_unpaid_tx[tx.group_name] += amt
 
     # Settlements by group
-    settlements = db.query(Settlement).all()
+    settlements = st_q.all()
     group_settled: dict[str, float] = defaultdict(float)
     for st in settlements:
         group_settled[st.group_name] += float(st.amount or 0.0)
 
     # Group client counts & free flags (deduplicated by unique email)
-    rules = {r.name: r for r in db.query(GroupRule).all()}
-    snapshots = db.query(ClientSnapshot).all()
+    rules = {r.name: r for r in rule_q.all()}
+    snapshots = snap_q.all()
     snaps_by_email: dict[str, list[ClientSnapshot]] = defaultdict(list)
     for snap in snapshots:
         snaps_by_email[normalize_email(snap.email)].append(snap)
@@ -236,7 +248,7 @@ def get_dashboard_summary(
 @router.get("/drilldown")
 def get_dashboard_drilldown(
     bucket: str = Query(pattern="^(today|this_month|prev_month|unpaid|pending)$"),
-    _admin: AdminUser = Depends(get_current_admin),
+    user: AdminUser = Depends(get_current_admin),
     db: Session = Depends(get_db),
 ) -> dict:
     """Return exact transaction rows backing each clickable Dashboard KPI box."""
@@ -246,7 +258,10 @@ def get_dashboard_drilldown(
     month_start = _start_of_month(now)
     prev_month_start, prev_month_end = _prev_month_bounds(now)
 
-    rows = db.query(Transaction).order_by(Transaction.created_at.desc(), Transaction.id.desc()).all()
+    q = db.query(Transaction)
+    if not is_super_admin(user):
+        q = q.filter(Transaction.group_name == (user.allowed_group or "__NONE__"))
+    rows = q.order_by(Transaction.created_at.desc(), Transaction.id.desc()).all()
     items = []
     total_amount = 0.0
 

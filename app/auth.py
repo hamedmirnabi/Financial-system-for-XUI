@@ -72,3 +72,16 @@ def get_current_admin(
     if not user:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="کاربر یافت نشد یا غیرفعال است.")
     return user
+
+
+def is_super_admin(user: AdminUser) -> bool:
+    return (user.role or "admin") == "admin"
+
+
+def require_super_admin(user: AdminUser = Depends(get_current_admin)) -> AdminUser:
+    if not is_super_admin(user):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="این عملیات فقط برای مدیر کل (Admin) مجاز است.",
+        )
+    return user

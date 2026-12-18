@@ -38,7 +38,37 @@ class BaseXUIClient:
     async def test_connection(self) -> dict[str, Any]:
         raise NotImplementedError
 
+    async def list_inbounds(self) -> list[dict[str, Any]]:
+        raise NotImplementedError
+
     async def list_clients(self) -> list[RemoteClient]:
+        raise NotImplementedError
+
+    async def create_client(
+        self,
+        *,
+        email: str,
+        inbound_ids: list[int],
+        expiry_time_ms: int,
+        total_bytes: int,
+        limit_ip: int = 0,
+        hwid_limit: int = 0,
+        reset_days: int = 0,
+        group: str = "",
+        comment: str = "",
+        tg_id: str = "",
+        enable: bool = True,
+        client_uuid: str = "",
+        password: str = "",
+        sub_id: str = "",
+        hysteria_auth: str = "",
+    ) -> tuple[list[RemoteClient], str]:
+        raise NotImplementedError
+
+    async def get_client_sub_id(self, email: str) -> str:
+        raise NotImplementedError
+
+    async def get_subscription_base_url(self) -> str:
         raise NotImplementedError
 
     async def renew_client(
@@ -155,6 +185,113 @@ class XUIClient(BaseXUIClient):
             if isinstance(data, dict) and data.get("success") is False:
                 raise XUIClientError(f"عملیات 3x-ui ناموفق بود ({path}): {data.get('msg', 'خطای نامشخص')}")
             return data
+
+    async def list_inbounds(self) -> list[dict[str, Any]]:
+        data = await self._request("GET", "/panel/api/inbounds/list")
+        inbounds = data.get("obj") or []
+        return [
+            {
+                "id": int(inb.get("id", 0)),
+                "remark": str(inb.get("remark") or f"Inbound-{inb.get('id', 0)}"),
+                "protocol": str(inb.get("protocol") or ""),
+                "port": int(inb.get("port", 0) or 0),
+                "enable": bool(inb.get("enable", True)),
+            }
+            for inb in inbounds
+        ]
+
+    async def get_subscription_base_url(self) -> str:
+        if self.settings.xui_sub_base_url:
+            return self.settings.xui_sub_base_url.rstrip("/") + "/"
+        try:
+            data = await self._request("GET", "/panel/api/setting/defaultSettings")
+            obj = data.get("obj")
+            if isinstance(obj, dict):
+                sub_uri = str(obj.get("subURI") or "").strip()
+                if sub_uri:
+                    return sub_uri.rstrip("/") + "/"
+        except XUIClientError:
+            pass
+        return ""
+
+    async def get_client_sub_id(self, email: str) -> str:
+        from urllib.parse import quote
+
+        encoded = quote(email, safe="")
+        try:
+            data = await self._request("GET", f"/panel/api/clients/get/{encoded}")
+            obj = data.get("obj")
+            if isinstance(obj, dict):
+                sid = str(obj.get("subId") or obj.get("sub_id") or "").strip()
+                if sid:
+                    return sid
+        except XUIClientError:
+            pass
+        return ""
+
+    async def create_client(
+        self,
+        *,
+        email: str,
+        inbound_ids: list[int],
+        expiry_time_ms: int,
+        total_bytes: int,
+        limit_ip: int = 0,
+        hwid_limit: int = 0,
+        reset_days: int = 0,
+        group: str = "",
+        comment: str = "",
+        tg_id: str = "",
+        enable: bool = True,
+        client_uuid: str = "",
+        password: str = "",
+        sub_id: str = "",
+        hysteria_auth: str = "",
+    ) -> tuple[list[RemoteClient], str]:
+        from urllib.parse import quote
+
+        payload: dict[str, Any] = {
+            "email": email.strip(),
+            "inboundIds": [int(i) for i in inbound_ids],
+            "totalGB": int(total_bytes),
+            "expiryTime": int(expiry_time_ms),
+            "limitIp": int(limit_ip),
+            "reset": int(reset_days),
+            "enable": bool(enable),
+            "comment": comment or "",
+            "group": group or "",
+            "tgId": int(tg_id) if str(tg_id).strip().isdigit() else (str(tg_id).strip() or 0),
+        }
+        if hwid_limit:
+            payload["hwidLimit"] = int(hwid_limit)
+        if client_uuid.strip():
+            payload["id"] = client_uuid.strip()
+        if password.strip():
+            payload["password"] = password.strip()
+        if sub_id.strip():
+            payload["subId"] = sub_id.strip()
+        if hysteria_auth.strip():
+            payload["auth"] = hysteria_auth.strip()
+
+        await self._request("POST", "/panel/api/clients/add", json_body=payload)
+
+        # Read back full created record to get server-generated UUID & subId
+        created_sub_id = sub_id.strip()
+        encoded = quote(email.strip(), safe="")
+        try:
+            get_resp = await self._request("GET", f"/panel/api/clients/get/{encoded}")
+            obj = get_resp.get("obj")
+            if isinstance(obj, dict):
+                created_sub_id = str(obj.get("subId") or obj.get("sub_id") or created_sub_id).strip()
+        except XUIClientError:
+            pass
+
+        # Fetch fresh inbound snapshots for this email so local snapshots stay 100% synced
+        all_live = await self.list_clients()
+        created_rows = [c for c in all_live if c.email.strip().lower() == email.strip().lower()]
+        if not created_sub_id and created_rows:
+            created_sub_id = str(created_rows[0].raw_client.get("subId") or "").strip()
+        return created_rows, created_sub_id
 
     async def test_connection(self) -> dict[str, Any]:
         clients = await self.list_clients()
@@ -445,6 +582,79 @@ class MockXUIClient(BaseXUIClient):
             "base_url": "mock://3x-ui",
             "clients_count": len(self._clients),
         }
+
+    async def list_inbounds(self) -> list[dict[str, Any]]:
+        return [
+            {"id": 1, "remark": "VLESS-Reality-443", "protocol": "vless", "port": 443, "enable": True},
+            {"id": 2, "remark": "Trojan-WS", "protocol": "trojan", "port": 8443, "enable": True},
+        ]
+
+    async def get_subscription_base_url(self) -> str:
+        return "https://mock-sub.example.com:2096/sub/"
+
+    async def get_client_sub_id(self, email: str) -> str:
+        for c in self._clients:
+            if c.email.strip().lower() == email.strip().lower():
+                return str(c.raw_client.get("subId") or f"sub_{c.email}")
+        return ""
+
+    async def create_client(
+        self,
+        *,
+        email: str,
+        inbound_ids: list[int],
+        expiry_time_ms: int,
+        total_bytes: int,
+        limit_ip: int = 0,
+        hwid_limit: int = 0,
+        reset_days: int = 0,
+        group: str = "",
+        comment: str = "",
+        tg_id: str = "",
+        enable: bool = True,
+        client_uuid: str = "",
+        password: str = "",
+        sub_id: str = "",
+        hysteria_auth: str = "",
+    ) -> tuple[list[RemoteClient], str]:
+        import secrets
+        import uuid as uuid_lib
+
+        if any(c.email.strip().lower() == email.strip().lower() for c in self._clients):
+            raise XUIClientError(f"کاربر با ایمیل {email} از قبل وجود دارد.")
+
+        gen_uuid = client_uuid.strip() or str(uuid_lib.uuid4())
+        gen_sub = sub_id.strip() or secrets.token_hex(8)
+        inbounds_map = {1: "VLESS-Reality-443", 2: "Trojan-WS"}
+        created: list[RemoteClient] = []
+        for inb_id in inbound_ids:
+            rc = RemoteClient(
+                client_uuid=gen_uuid,
+                inbound_id=int(inb_id),
+                inbound_remark=inbounds_map.get(int(inb_id), f"Inbound-{inb_id}"),
+                email=email.strip(),
+                expiry_time_ms=int(expiry_time_ms),
+                total_bytes=int(total_bytes),
+                used_bytes=0,
+                up_bytes=0,
+                down_bytes=0,
+                enable=bool(enable),
+                comment=comment or "",
+                native_group=group or "",
+                raw_client={
+                    "id": gen_uuid,
+                    "email": email.strip(),
+                    "subId": gen_sub,
+                    "group": group or "",
+                    "enable": bool(enable),
+                    "limitIp": int(limit_ip),
+                    "expiryTime": int(expiry_time_ms),
+                    "totalGB": int(total_bytes),
+                },
+            )
+            self._clients.append(rc)
+            created.append(copy.deepcopy(rc))
+        return created, gen_sub
 
     async def list_clients(self) -> list[RemoteClient]:
         return copy.deepcopy(self._clients)

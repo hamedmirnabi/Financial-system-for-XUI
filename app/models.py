@@ -27,6 +27,12 @@ class AdminUser(Base):
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     username: Mapped[str] = mapped_column(String(64), unique=True, nullable=False, index=True)
     password_hash: Mapped[str] = mapped_column(String(255), nullable=False)
+    role: Mapped[str] = mapped_column(String(24), default="admin", nullable=False)  # admin | reseller
+    allowed_group: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
+    can_create_clients: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    can_renew_clients: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    can_change_plan: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    can_delete_transactions: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
 
