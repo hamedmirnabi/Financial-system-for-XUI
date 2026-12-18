@@ -274,7 +274,53 @@ class XUIClient(BaseXUIClient):
         enable: bool = True,
         raw_client: dict[str, Any] | None = None,
     ) -> RemoteClient:
-        # Fetch fresh client object from 3x-ui to avoid overwriting fields like flow/subId/comment
+        from urllib.parse import quote
+
+        encoded_email = quote(email, safe="")
+
+        # 1. Try modern MHSanaei/3x-ui v3.x API first (/panel/api/clients/update/:email)
+        v3_updated = False
+        v3_record: dict[str, Any] = {}
+        try:
+            get_resp = await self._request("GET", f"/panel/api/clients/get/{encoded_email}")
+            obj = get_resp.get("obj")
+            if isinstance(obj, dict):
+                v3_record = copy.deepcopy(obj)
+        except XUIClientError:
+            v3_record = {}
+
+        if v3_record:
+            # Preserve all existing fields (group, subId, limitIp, comment, inboundIds, etc.)
+            v3_record["expiryTime"] = int(new_expiry_ms)
+            v3_record["totalGB"] = int(new_total_bytes)
+            v3_record["enable"] = bool(enable)
+            try:
+                await self._request("POST", f"/panel/api/clients/update/{encoded_email}", json_body=v3_record)
+                if reset_traffic:
+                    await self._request("POST", f"/panel/api/clients/resetTraffic/{encoded_email}")
+                v3_updated = True
+            except XUIClientError as exc:
+                if "HTTP 404" not in str(exc):
+                    raise
+
+        if v3_updated:
+            return RemoteClient(
+                client_uuid=client_uuid,
+                inbound_id=inbound_id,
+                inbound_remark=f"Inbound-{inbound_id}",
+                email=email,
+                expiry_time_ms=int(new_expiry_ms),
+                total_bytes=int(new_total_bytes),
+                used_bytes=0 if reset_traffic else 0,
+                up_bytes=0,
+                down_bytes=0,
+                enable=bool(enable),
+                comment=str(v3_record.get("comment") or ""),
+                native_group=str(v3_record.get("group") or v3_record.get("groupName") or ""),
+                raw_client=v3_record,
+            )
+
+        # 2. Fallback to legacy 3x-ui v2.x API (/panel/api/inbounds/updateClient/:clientId)
         live_clients = await self.list_clients()
         target = next(
             (c for c in live_clients if c.inbound_id == inbound_id and c.client_uuid == client_uuid),
@@ -295,7 +341,7 @@ class XUIClient(BaseXUIClient):
         await self._request("POST", f"/panel/api/inbounds/updateClient/{client_uuid}", json_body=payload)
 
         if reset_traffic:
-            await self._request("POST", f"/panel/api/inbounds/{inbound_id}/resetClientTraffic/{email}")
+            await self._request("POST", f"/panel/api/inbounds/{inbound_id}/resetClientTraffic/{encoded_email}")
 
         return RemoteClient(
             client_uuid=client_uuid,
