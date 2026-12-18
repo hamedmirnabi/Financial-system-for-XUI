@@ -172,6 +172,17 @@ class UpdatePaymentStatusRequest(BaseModel):
     payment_status: Literal["paid", "unpaid", "free"]
 
 
+class ChangeTransactionPlanRequest(BaseModel):
+    plan_id: int | None = None
+    custom_days: int | None = Field(default=None, ge=0, le=3650)
+    custom_traffic_gb: float | None = Field(default=None, ge=0)
+    custom_price: float | None = Field(default=None, ge=0)
+    apply_to_xui: bool = True
+    reset_traffic: bool = False
+    payment_status: Literal["paid", "unpaid", "free"] | None = None
+    note: str | None = None
+
+
 class ManualTransactionCreate(BaseModel):
     email: str = Field(min_length=1, max_length=192)
     group_name: str = Field(default="Ungrouped", max_length=64)

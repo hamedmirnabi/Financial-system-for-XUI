@@ -286,7 +286,12 @@ async function openDrilldownModal(bucket) {
                 <td>${tx.plan_name}</td>
                 <td><strong>${fmtMoney(tx.amount, tx.currency)}</strong></td>
                 <td>${tx.payment_status === 'paid' ? '<span class="badge badge-success">پرداخت‌شده</span>' : '<span class="badge badge-warn">بدهکار</span>'}</td>
-                <td><button class="btn btn-danger btn-sm" onclick="deleteTransaction(${tx.id}, '${tx.email}', '${bucket}')">حذف</button></td>
+                <td>
+                  <div class="btn-row">
+                    <button class="btn btn-secondary btn-sm" onclick="openChangePlanModal(${tx.id}, '${tx.email}', ${tx.plan_id || 'null'}, ${tx.delta_days || 30}, ${tx.target_total_gb || 0}, ${tx.amount || 0}, '${tx.payment_status}', '${bucket}')">تغییر پلن</button>
+                    <button class="btn btn-danger btn-sm" onclick="deleteTransaction(${tx.id}, '${tx.email}', '${bucket}')">حذف</button>
+                  </div>
+                </td>
               </tr>
             `).join("") || `<tr><td colspan="8" class="muted">تراکنشی در این بازه ثبت نشده است.</td></tr>`}
           </tbody>
@@ -480,6 +485,7 @@ async function loadPending() {
       <td>
         <div class="btn-row">
           <button class="btn btn-success btn-sm" onclick="openApproveModal(${tx.id}, '${tx.email}')">تأیید</button>
+          <button class="btn btn-secondary btn-sm" onclick="openChangePlanModal(${tx.id}, '${tx.email}', ${tx.plan_id || 'null'}, ${tx.delta_days || 30}, ${tx.target_total_gb || 0}, ${tx.amount || 0}, '${tx.payment_status}')">تغییر پلن</button>
           <button class="btn btn-secondary btn-sm" onclick="rejectTx(${tx.id})">رایگان</button>
           <button class="btn btn-danger btn-sm" onclick="deleteTransaction(${tx.id}, '${tx.email}')">حذف</button>
         </div>
@@ -629,6 +635,7 @@ async function loadTransactions() {
         <td>
           <div class="btn-row">
             ${tx.payment_status !== "free" ? `<button class="btn btn-secondary btn-sm" onclick="togglePay(${tx.id}, '${nextPay}')">${nextPay === 'paid' ? 'تأیید پرداخت' : 'تغییر به بدهکار'}</button>` : ''}
+            <button class="btn btn-secondary btn-sm" onclick="openChangePlanModal(${tx.id}, '${tx.email}', ${tx.plan_id || 'null'}, ${tx.delta_days || 30}, ${tx.target_total_gb || 0}, ${tx.amount || 0}, '${tx.payment_status}')">تغییر پلن</button>
             <button class="btn btn-danger btn-sm" onclick="deleteTransaction(${tx.id}, '${tx.email}')">حذف</button>
           </div>
         </td>
@@ -659,6 +666,108 @@ window.togglePay = async function (txId, status) {
   } catch (err) {
     toast(err.message, "error");
   }
+};
+
+window.openChangePlanModal = function (
+  txId,
+  email,
+  currentPlanId = null,
+  currentDays = 30,
+  currentGb = 50,
+  currentAmount = 0,
+  currentPayment = "unpaid",
+  reopenDrilldownBucket = ""
+) {
+  const planOptions = state.plans
+    .filter((p) => p.is_active)
+    .map((p) => {
+      const grpTag = p.group_name ? ` [${p.group_name}]` : "";
+      const sel = currentPlanId && Number(currentPlanId) === p.id ? "selected" : "";
+      return `<option value="${p.id}" ${sel} data-days="${p.duration_days}" data-gb="${p.traffic_gb}" data-price="${p.price}">${p.name}${grpTag} — ${fmtMoney(p.price, p.currency)}</option>`;
+    }).join("");
+
+  showModal(`تغییر پلن فاکتور #${txId} (${email})`, `
+    <form id="change-plan-form">
+      <div class="form-group">
+        <label>انتخاب پلن جدید</label>
+        <select id="cp-plan">
+          <option value="">— پلن دلخواه —</option>
+          ${planOptions}
+        </select>
+      </div>
+      <div class="form-row">
+        <div class="form-group">
+          <label>مدت جدید (روز)</label>
+          <input id="cp-days" type="number" min="0" value="${Math.round(currentDays || 30)}" required />
+        </div>
+        <div class="form-group">
+          <label>حجم جدید (GB — صفر=نامحدود)</label>
+          <input id="cp-gb" type="number" min="0" step="0.5" value="${currentGb || 0}" required />
+        </div>
+      </div>
+      <div class="form-row">
+        <div class="form-group">
+          <label>مبلغ جدید (${state.currency})</label>
+          <input id="cp-price" type="number" min="0" value="${Math.round(currentAmount || 0)}" required />
+        </div>
+        <div class="form-group">
+          <label>وضعیت پرداخت</label>
+          <select id="cp-payment">
+            <option value="paid" ${currentPayment === "paid" ? "selected" : ""}>پرداخت‌شده</option>
+            <option value="unpaid" ${currentPayment === "unpaid" ? "selected" : ""}>پرداخت‌نشده (بدهکار)</option>
+            <option value="free" ${currentPayment === "free" ? "selected" : ""}>رایگان</option>
+          </select>
+        </div>
+      </div>
+      <div class="form-group">
+        <label class="checkbox-row"><input id="cp-apply-xui" type="checkbox" checked /><span>اعمال خودکار تغییر پلن روی سرور 3x-ui</span></label>
+        <label class="checkbox-row"><input id="cp-reset" type="checkbox" /><span>ریست مصرف فعلی کاربر در 3x-ui</span></label>
+      </div>
+      <div class="form-group">
+        <label>توضیحات (اختیاری)</label>
+        <input id="cp-note" type="text" placeholder="در صورت خالی بودن، توضیح تغییر پلن خودکار ثبت می‌شود" />
+      </div>
+      <button type="submit" class="btn btn-primary btn-full">اعمال تغییر پلن روی سرور و فاکتور</button>
+    </form>
+  `);
+
+  const planSel = document.getElementById("cp-plan");
+  planSel.addEventListener("change", () => {
+    const opt = planSel.selectedOptions[0];
+    if (opt && opt.value) {
+      document.getElementById("cp-days").value = opt.dataset.days;
+      document.getElementById("cp-gb").value = opt.dataset.gb;
+      document.getElementById("cp-price").value = opt.dataset.price;
+    }
+  });
+
+  document.getElementById("change-plan-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    try {
+      const pVal = planSel.value;
+      await api(`/api/transactions/${txId}/change-plan`, {
+        method: "POST",
+        body: {
+          plan_id: pVal ? Number(pVal) : null,
+          custom_days: Number(document.getElementById("cp-days").value),
+          custom_traffic_gb: Number(document.getElementById("cp-gb").value),
+          custom_price: Number(document.getElementById("cp-price").value),
+          apply_to_xui: document.getElementById("cp-apply-xui").checked,
+          reset_traffic: document.getElementById("cp-reset").checked,
+          payment_status: document.getElementById("cp-payment").value,
+          note: document.getElementById("cp-note").value || null,
+        },
+      });
+      closeModal();
+      toast("پلن روی سرور 3x-ui و فاکتور با موفقیت تغییر یافت.");
+      await Promise.all([loadDashboard(), loadTransactions(), loadPending(), loadClients()]);
+      if (reopenDrilldownBucket) {
+        await openDrilldownModal(reopenDrilldownBucket);
+      }
+    } catch (err) {
+      toast(err.message, "error");
+    }
+  });
 };
 
 window.deleteTransaction = async function (txId, email = "", reopenDrilldownBucket = "") {

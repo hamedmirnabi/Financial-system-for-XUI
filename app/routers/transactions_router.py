@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import csv
 import io
+import json
+import time
 from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -11,10 +13,12 @@ from openpyxl.styles import Alignment, Font, PatternFill
 from sqlalchemy.orm import Session
 
 from app.auth import get_current_admin
+from app.config import get_settings
 from app.database import get_db
-from app.models import AdminUser, Plan, Settlement, Transaction
+from app.models import AdminUser, ClientSnapshot, GroupRule, Plan, Settlement, Transaction
 from app.schemas import (
     ApproveTransactionRequest,
+    ChangeTransactionPlanRequest,
     ManualTransactionCreate,
     RejectTransactionRequest,
     SettlementCreate,
@@ -22,6 +26,8 @@ from app.schemas import (
     TransactionOut,
     UpdatePaymentStatusRequest,
 )
+from app.services.sync_engine import MS_PER_DAY, _aggregate_expiry_ms, normalize_email
+from app.services.xui_client import BYTES_PER_GB, XUIClientError, get_xui_client
 
 router = APIRouter(prefix="/api/transactions", tags=["transactions"])
 
@@ -222,6 +228,119 @@ def update_payment_status(
     tx.payment_status = payload.payment_status
     if payload.payment_status == "free":
         tx.amount = 0.0
+    db.commit()
+    db.refresh(tx)
+    return TransactionOut.model_validate(tx)
+
+
+@router.post("/{tx_id}/change-plan", response_model=TransactionOut)
+async def change_transaction_plan(
+    tx_id: int,
+    payload: ChangeTransactionPlanRequest,
+    _admin: AdminUser = Depends(get_current_admin),
+    db: Session = Depends(get_db),
+) -> TransactionOut:
+    """Change the plan of an existing transaction/invoice AND apply the new duration/quota
+    to the user on 3x-ui, updating local snapshots atomically so Auto-Sync never duplicates it."""
+    settings = get_settings()
+    tx = db.query(Transaction).filter(Transaction.id == tx_id).first()
+    if not tx:
+        raise HTTPException(status_code=404, detail="تراکنش یافت نشد.")
+
+    plan: Plan | None = None
+    if payload.plan_id is not None:
+        plan = db.query(Plan).filter(Plan.id == payload.plan_id).first()
+        if not plan:
+            raise HTTPException(status_code=404, detail="پلن انتخاب‌شده یافت نشد.")
+
+    new_days = payload.custom_days if payload.custom_days is not None else (plan.duration_days if plan else None)
+    new_traffic_gb = payload.custom_traffic_gb if payload.custom_traffic_gb is not None else (plan.traffic_gb if plan else None)
+    new_price = payload.custom_price if payload.custom_price is not None else (plan.price if plan else tx.amount)
+    new_currency = plan.currency if plan else (tx.currency or settings.default_currency)
+    new_plan_name = plan.name if plan else "پلن سفارشی"
+
+    if new_days is None or new_traffic_gb is None:
+        raise HTTPException(
+            status_code=400,
+            detail="باید یک پلن جدید انتخاب کنید یا مدت (روز) و حجم (GB) را مشخص نمایید.",
+        )
+
+    final_payment_status = payload.payment_status or tx.payment_status
+    group_rule = db.query(GroupRule).filter(GroupRule.name == tx.group_name).first()
+    if group_rule and group_rule.is_free and payload.custom_price is None:
+        new_price = 0.0
+        final_payment_status = "free"
+
+    now_dt = datetime.now(timezone.utc)
+    now_ms = int(time.time() * 1000)
+
+    if payload.apply_to_xui:
+        norm_email = normalize_email(tx.email)
+        all_snaps = [
+            s for s in db.query(ClientSnapshot).all() if normalize_email(s.email) == norm_email
+        ]
+        if all_snaps:
+            current_expiry_ms = _aggregate_expiry_ms([s.expiry_time_ms for s in all_snaps])
+            old_days = float(tx.delta_days or 0.0)
+            if new_days == 0:
+                new_expiry_ms = 0
+            elif current_expiry_ms > 0:
+                diff_days = float(new_days) - old_days
+                candidate_ms = current_expiry_ms + int(diff_days * MS_PER_DAY)
+                new_expiry_ms = candidate_ms if candidate_ms > now_ms else (now_ms + int(new_days * MS_PER_DAY))
+            else:
+                new_expiry_ms = now_ms + int(new_days * MS_PER_DAY)
+
+            new_total_bytes = int(round(new_traffic_gb * BYTES_PER_GB)) if new_traffic_gb > 0 else 0
+            xui = get_xui_client()
+
+            for snap in all_snaps:
+                raw_client = {}
+                try:
+                    raw_client = json.loads(snap.raw_client_json or "{}")
+                except ValueError:
+                    raw_client = {}
+                try:
+                    updated_remote = await xui.renew_client(
+                        inbound_id=snap.inbound_id,
+                        client_uuid=snap.client_uuid,
+                        email=snap.email,
+                        new_expiry_ms=new_expiry_ms,
+                        new_total_bytes=new_total_bytes,
+                        reset_traffic=payload.reset_traffic,
+                        enable=True,
+                        raw_client=raw_client,
+                    )
+                except XUIClientError as exc:
+                    raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+                # Anti-duplicate guard: sync every local snapshot immediately
+                snap.expiry_time_ms = updated_remote.expiry_time_ms
+                snap.total_bytes = updated_remote.total_bytes
+                if payload.reset_traffic:
+                    snap.used_bytes = 0
+                    snap.up_bytes = 0
+                    snap.down_bytes = 0
+                snap.enable = updated_remote.enable
+                snap.raw_client_json = json.dumps(updated_remote.raw_client, ensure_ascii=False)
+                snap.last_synced_at = now_dt
+
+    old_plan_name = tx.plan_name
+    tx.plan_id = plan.id if plan else None
+    tx.plan_name = new_plan_name
+    tx.delta_days = float(new_days)
+    tx.delta_gb = float(new_traffic_gb)
+    tx.target_total_gb = float(new_traffic_gb)
+    tx.amount = 0.0 if final_payment_status == "free" else float(new_price)
+    tx.currency = new_currency
+    tx.payment_status = final_payment_status
+    tx.review_status = "confirmed"
+    tx.approved_at = now_dt
+    if payload.note is not None and payload.note.strip():
+        tx.note = payload.note.strip()
+    else:
+        tx.note = f"تغییر پلن از «{old_plan_name}» به «{new_plan_name}»"
+
     db.commit()
     db.refresh(tx)
     return TransactionOut.model_validate(tx)

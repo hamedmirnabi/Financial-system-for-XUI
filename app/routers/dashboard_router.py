@@ -277,6 +277,7 @@ def get_dashboard_drilldown(
                     "email": tx.email,
                     "group_name": tx.group_name,
                     "event_type": tx.event_type,
+                    "plan_id": tx.plan_id,
                     "plan_name": tx.plan_name,
                     "delta_days": tx.delta_days,
                     "target_total_gb": tx.target_total_gb,

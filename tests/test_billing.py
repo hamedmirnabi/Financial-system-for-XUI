@@ -430,6 +430,29 @@ def test_native_3xui_group_realtime_paid_revenue_drilldown_edit_plan_and_filters
         )
         assert csv_res.status_code == 200
         assert "hamedmirnabi" in csv_res.content.decode("utf-8")
+
+        # 5. Change plan on existing unpaid invoice (50GB -> 100GB / 290,000) & apply to 3x-ui server
+        plan_100 = next(p for p in plans if p["traffic_gb"] == 100 and p["duration_days"] == 30)
+        ch_res = client.post(
+            f"/api/transactions/{tx_id}/change-plan",
+            headers=headers,
+            json={"plan_id": plan_100["id"], "apply_to_xui": True, "payment_status": "paid"},
+        )
+        assert ch_res.status_code == 200, ch_res.text
+        ch_tx = ch_res.json()
+        assert ch_tx["amount"] == 290000
+        assert ch_tx["target_total_gb"] == 100
+        assert ch_tx["payment_status"] == "paid"
+
+        # Verify 3x-ui mock server updated to 100GB and next Auto-Sync detects 0 duplicate events
+        mock_c = next(c for c in mock_xui._clients if c.email == "hamedmirnabi")
+        assert mock_c.total_bytes == 100 * BYTES_PER_GB
+        sync_after_change = client.post("/api/sync/run", headers=headers).json()
+        assert sync_after_change["events_detected"] == 0
+
+        # Dashboard revenue reflects the new 290,000 price immediately
+        dash4 = client.get("/api/dashboard/summary", headers=headers).json()
+        assert dash4["kpis"]["today_revenue"] == 290000
     finally:
         mock_xui._clients = [c for c in mock_xui._clients if c.email != "hamedmirnabi"]
 
