@@ -77,6 +77,7 @@ class ClientSnapshot(Base):
     inbound_remark: Mapped[str] = mapped_column(String(128), default="", nullable=False)
     email: Mapped[str] = mapped_column(String(192), nullable=False, index=True)
     group_name: Mapped[str] = mapped_column(String(64), default="Ungrouped", nullable=False, index=True)
+    native_group: Mapped[str] = mapped_column(String(64), default="", nullable=False)
     expiry_time_ms: Mapped[int] = mapped_column(BigInteger, default=0, nullable=False)
     total_bytes: Mapped[int] = mapped_column(BigInteger, default=0, nullable=False)
     used_bytes: Mapped[int] = mapped_column(BigInteger, default=0, nullable=False)

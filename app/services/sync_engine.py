@@ -104,6 +104,51 @@ def match_plan(
     return None
 
 
+def _resolve_client_group(
+    db: Session,
+    email: str,
+    native_group: str,
+    rules: list[GroupRule],
+) -> GroupMatchResult:
+    """Resolve group with priority:
+    1. Native 3x-ui group field (from /panel/api/clients/list or client JSON).
+       Auto-registers a GroupRule if this group does not exist yet.
+    2. Configured email prefix/suffix/regex GroupRules.
+    """
+    clean_native = (native_group or "").strip()
+    if clean_native:
+        existing_rule = next(
+            (r for r in rules if r.name.strip().lower() == clean_native.lower()),
+            None,
+        )
+        if existing_rule is not None:
+            return GroupMatchResult(
+                group_id=existing_rule.id,
+                group_name=existing_rule.name,
+                is_free=existing_rule.is_free,
+            )
+        # Auto-register newly discovered native 3x-ui group so it appears in filters & plan overrides
+        is_free = clean_native.lower() in ("free", "test", "رایگان")
+        new_rule = GroupRule(
+            name=clean_native,
+            match_type="prefix",
+            pattern=clean_native,
+            priority=50,
+            is_free=is_free,
+            notes="همگام‌سازی خودکار از گروه بومی 3x-ui",
+        )
+        db.add(new_rule)
+        db.flush()
+        rules.append(new_rule)
+        return GroupMatchResult(
+            group_id=new_rule.id,
+            group_name=new_rule.name,
+            is_free=new_rule.is_free,
+        )
+
+    return match_email_to_group(email, rules)
+
+
 def _upsert_snapshot(
     db: Session,
     existing: ClientSnapshot | None,
@@ -112,6 +157,7 @@ def _upsert_snapshot(
     now_dt: datetime,
 ) -> ClientSnapshot:
     raw_json = json.dumps(remote.raw_client or {}, ensure_ascii=False)
+    clean_native = (remote.native_group or "").strip()
     if existing is None:
         snap = ClientSnapshot(
             client_uuid=remote.client_uuid,
@@ -119,6 +165,7 @@ def _upsert_snapshot(
             inbound_remark=remote.inbound_remark,
             email=remote.email,
             group_name=group_match.group_name,
+            native_group=clean_native,
             expiry_time_ms=remote.expiry_time_ms,
             total_bytes=remote.total_bytes,
             used_bytes=remote.used_bytes,
@@ -136,6 +183,7 @@ def _upsert_snapshot(
     existing.inbound_remark = remote.inbound_remark
     existing.email = remote.email
     existing.group_name = group_match.group_name
+    existing.native_group = clean_native
     existing.expiry_time_ms = remote.expiry_time_ms
     existing.total_bytes = remote.total_bytes
     existing.used_bytes = remote.used_bytes
@@ -188,7 +236,8 @@ async def run_sync_cycle(db: Session, xui_client: BaseXUIClient) -> SyncLog:
 
         for norm_email, remote_group in remote_by_email.items():
             primary = remote_group[0]
-            group_match = match_email_to_group(primary.email, rules)
+            native_grp = next((r.native_group for r in remote_group if r.native_group), "")
+            group_match = _resolve_client_group(db, primary.email, native_grp, rules)
 
             if not is_baseline:
                 old_group = old_by_email.get(norm_email)
@@ -342,12 +391,12 @@ async def run_sync_cycle(db: Session, xui_client: BaseXUIClient) -> SyncLog:
 
 
 def reclassify_snapshots(db: Session) -> int:
-    """Re-apply current GroupRules to all stored ClientSnapshots."""
+    """Re-apply native 3x-ui groups and current GroupRules to all stored ClientSnapshots."""
     rules = db.query(GroupRule).all()
     snapshots = db.query(ClientSnapshot).all()
     updated = 0
     for snap in snapshots:
-        res = match_email_to_group(snap.email, rules)
+        res = _resolve_client_group(db, snap.email, snap.native_group, rules)
         if snap.group_name != res.group_name:
             snap.group_name = res.group_name
             updated += 1

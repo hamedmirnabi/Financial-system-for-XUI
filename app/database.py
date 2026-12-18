@@ -44,6 +44,21 @@ engine = create_db_engine()
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine, future=True)
 
 
+def ensure_sqlite_migrations(db_engine) -> None:
+    """Safely add newly introduced columns to existing SQLite databases."""
+    if not str(db_engine.url).startswith("sqlite"):
+        return
+    with db_engine.begin() as conn:
+        cols = {
+            row[1]
+            for row in conn.exec_driver_sql("PRAGMA table_info(client_snapshots)").fetchall()
+        }
+        if cols and "native_group" not in cols:
+            conn.exec_driver_sql(
+                "ALTER TABLE client_snapshots ADD COLUMN native_group VARCHAR(64) NOT NULL DEFAULT ''"
+            )
+
+
 def get_db() -> Generator[Session, None, None]:
     db = SessionLocal()
     try:

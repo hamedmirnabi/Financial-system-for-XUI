@@ -218,12 +218,56 @@ body {
   border: 1px solid var(--border);
   border-radius: var(--radius);
   padding: 16px 18px;
+  transition: border-color 0.15s ease, transform 0.15s ease, background 0.15s ease;
+}
+
+.kpi-clickable {
+  cursor: pointer;
+}
+
+.kpi-clickable:hover {
+  border-color: var(--primary);
+  background: rgba(30, 41, 59, 0.72);
+  transform: translateY(-2px);
 }
 
 .kpi-label {
   font-size: 0.8rem;
   color: var(--muted);
   margin-bottom: 6px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.kpi-hint {
+  font-size: 0.72rem;
+  color: var(--info);
+  opacity: 0.85;
+}
+
+.summary-bar {
+  display: flex;
+  align-items: center;
+  gap: 20px;
+  flex-wrap: wrap;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 10px 16px;
+  margin-bottom: 12px;
+  font-size: 0.86rem;
+  color: var(--muted);
+}
+
+.summary-bar strong {
+  color: var(--text);
+  margin-right: 4px;
+}
+
+.modal-box.modal-wide {
+  max-width: 820px;
 }
 
 .kpi-value {

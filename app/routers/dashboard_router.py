@@ -11,7 +11,7 @@ from app.auth import get_current_admin
 from app.config import get_settings
 from app.database import get_db
 from app.models import AdminUser, ClientSnapshot, GroupRule, Plan, Settlement, SyncLog, Transaction
-from app.services.sync_engine import MS_PER_DAY, match_plan
+from app.services.sync_engine import MS_PER_DAY, _aggregate_expiry_ms, match_plan, normalize_email
 from app.services.xui_client import BYTES_PER_GB
 
 router = APIRouter(prefix="/api/dashboard", tags=["dashboard"])
@@ -59,7 +59,7 @@ def get_dashboard_summary(
     total_revenue = 0.0
     total_unpaid_tx = 0.0
 
-    # Last 6 months series
+    # Last 6 months series (paid revenue only)
     monthly_map: dict[str, float] = {}
     cursor = month_start
     month_keys: list[str] = []
@@ -70,31 +70,34 @@ def get_dashboard_summary(
         cursor = (cursor - timedelta(days=1)).replace(day=1, hour=0, minute=0, second=0, microsecond=0)
     month_keys.reverse()
 
-    group_revenue: dict[str, float] = defaultdict(float)
+    group_paid_revenue: dict[str, float] = defaultdict(float)
+    group_total_sales: dict[str, float] = defaultdict(float)
     group_tx_count: dict[str, int] = defaultdict(int)
     group_unpaid_tx: dict[str, float] = defaultdict(float)
 
     for tx in confirmed_txs:
         tx_dt = _ensure_utc(tx.created_at)
         amt = float(tx.amount or 0.0)
-        total_revenue += amt
-        if tx.payment_status == "unpaid":
+        group_total_sales[tx.group_name] += amt
+        group_tx_count[tx.group_name] += 1
+
+        if tx.payment_status == "paid":
+            # Only PAID transactions count toward real-time revenue KPIs and charts
+            total_revenue += amt
+            group_paid_revenue[tx.group_name] += amt
+            if tx_dt >= today_start:
+                today_revenue += amt
+            if tx_dt >= month_start:
+                this_month_revenue += amt
+            elif prev_month_start <= tx_dt < prev_month_end:
+                prev_month_revenue += amt
+
+            mkey = tx_dt.strftime("%Y-%m")
+            if mkey in monthly_map:
+                monthly_map[mkey] += amt
+        elif tx.payment_status == "unpaid":
             total_unpaid_tx += amt
             group_unpaid_tx[tx.group_name] += amt
-
-        if tx_dt >= today_start:
-            today_revenue += amt
-        if tx_dt >= month_start:
-            this_month_revenue += amt
-        elif prev_month_start <= tx_dt < prev_month_end:
-            prev_month_revenue += amt
-
-        mkey = tx_dt.strftime("%Y-%m")
-        if mkey in monthly_map:
-            monthly_map[mkey] += amt
-
-        group_revenue[tx.group_name] += amt
-        group_tx_count[tx.group_name] += 1
 
     # Settlements by group
     settlements = db.query(Settlement).all()
@@ -103,8 +106,6 @@ def get_dashboard_summary(
         group_settled[st.group_name] += float(st.amount or 0.0)
 
     # Group client counts & free flags (deduplicated by unique email)
-    from app.services.sync_engine import _aggregate_expiry_ms, normalize_email
-
     rules = {r.name: r for r in db.query(GroupRule).all()}
     snapshots = db.query(ClientSnapshot).all()
     snaps_by_email: dict[str, list[ClientSnapshot]] = defaultdict(list)
@@ -116,14 +117,17 @@ def get_dashboard_summary(
         group_clients[group_snaps[0].group_name] += 1
 
     all_group_names = sorted(
-        set(group_revenue.keys()) | set(group_settled.keys()) | set(group_clients.keys()) | set(rules.keys())
+        set(group_total_sales.keys()) | set(group_settled.keys()) | set(group_clients.keys()) | set(rules.keys())
     )
     groups_breakdown = []
     total_outstanding_balance = 0.0
     for gname in all_group_names:
-        rev = round(group_revenue.get(gname, 0.0), 2)
+        paid_rev = round(group_paid_revenue.get(gname, 0.0), 2)
+        unpaid_amt = round(group_unpaid_tx.get(gname, 0.0), 2)
+        total_sales = round(group_total_sales.get(gname, 0.0), 2)
         settled = round(group_settled.get(gname, 0.0), 2)
-        balance = round(max(rev - settled, 0.0), 2)
+        # Outstanding reseller balance = unpaid transactions + (paid revenue not yet settled) = total_sales - settled
+        balance = round(max(total_sales - settled, 0.0), 2)
         rule = rules.get(gname)
         is_free = rule.is_free if rule else False
         if not is_free:
@@ -134,8 +138,8 @@ def get_dashboard_summary(
                 "is_free": is_free,
                 "clients_count": group_clients.get(gname, 0),
                 "transactions_count": group_tx_count.get(gname, 0),
-                "total_revenue": rev,
-                "unpaid_transactions": round(group_unpaid_tx.get(gname, 0.0), 2),
+                "total_revenue": paid_rev,
+                "unpaid_transactions": unpaid_amt,
                 "settled_amount": settled,
                 "outstanding_balance": balance,
             }
@@ -226,4 +230,69 @@ def get_dashboard_summary(
         }
         if last_sync
         else None,
+    }
+
+
+@router.get("/drilldown")
+def get_dashboard_drilldown(
+    bucket: str = Query(pattern="^(today|this_month|prev_month|unpaid|pending)$"),
+    _admin: AdminUser = Depends(get_current_admin),
+    db: Session = Depends(get_db),
+) -> dict:
+    """Return exact transaction rows backing each clickable Dashboard KPI box."""
+    settings = get_settings()
+    now = datetime.now(timezone.utc)
+    today_start = now.replace(hour=0, minute=0, second=0, microsecond=0)
+    month_start = _start_of_month(now)
+    prev_month_start, prev_month_end = _prev_month_bounds(now)
+
+    rows = db.query(Transaction).order_by(Transaction.created_at.desc(), Transaction.id.desc()).all()
+    items = []
+    total_amount = 0.0
+
+    for tx in rows:
+        tx_dt = _ensure_utc(tx.created_at)
+        include = False
+        if bucket == "today":
+            include = tx.review_status == "confirmed" and tx.payment_status == "paid" and tx_dt >= today_start
+        elif bucket == "this_month":
+            include = tx.review_status == "confirmed" and tx.payment_status == "paid" and tx_dt >= month_start
+        elif bucket == "prev_month":
+            include = (
+                tx.review_status == "confirmed"
+                and tx.payment_status == "paid"
+                and prev_month_start <= tx_dt < prev_month_end
+            )
+        elif bucket == "unpaid":
+            include = tx.review_status == "confirmed" and tx.payment_status == "unpaid"
+        elif bucket == "pending":
+            include = tx.review_status == "pending_review"
+
+        if include:
+            amt = float(tx.amount or 0.0)
+            total_amount += amt
+            items.append(
+                {
+                    "id": tx.id,
+                    "email": tx.email,
+                    "group_name": tx.group_name,
+                    "event_type": tx.event_type,
+                    "plan_name": tx.plan_name,
+                    "delta_days": tx.delta_days,
+                    "target_total_gb": tx.target_total_gb,
+                    "amount": amt,
+                    "currency": tx.currency,
+                    "payment_status": tx.payment_status,
+                    "source": tx.source,
+                    "note": tx.note,
+                    "created_at": tx.created_at,
+                }
+            )
+
+    return {
+        "bucket": bucket,
+        "currency": settings.default_currency,
+        "count": len(items),
+        "total_amount": round(total_amount, 2),
+        "items": items,
     }

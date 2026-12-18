@@ -26,11 +26,29 @@ from app.schemas import (
 router = APIRouter(prefix="/api/transactions", tags=["transactions"])
 
 
+def _parse_date_bound(raw: str, *, end_of_day: bool = False) -> datetime | None:
+    if not raw or not raw.strip():
+        return None
+    val = raw.strip()
+    try:
+        dt = datetime.fromisoformat(val)
+    except ValueError:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    # If caller passed YYYY-MM-DD (date only), include the entire end day
+    if end_of_day and len(val) == 10:
+        dt = dt.replace(hour=23, minute=59, second=59, microsecond=999999)
+    return dt
+
+
 def _apply_tx_filters(
     query,
     review_status: str = "",
     payment_status: str = "",
     group_name: str = "",
+    plan_id: int | None = None,
+    plan_name: str = "",
     source: str = "",
     search: str = "",
     date_from: str = "",
@@ -42,6 +60,10 @@ def _apply_tx_filters(
         query = query.filter(Transaction.payment_status == payment_status)
     if group_name:
         query = query.filter(Transaction.group_name == group_name)
+    if plan_id is not None:
+        query = query.filter(Transaction.plan_id == plan_id)
+    if plan_name.strip():
+        query = query.filter(Transaction.plan_name.ilike(f"%{plan_name.strip()}%"))
     if source:
         query = query.filter(Transaction.source == source)
     if search.strip():
@@ -52,22 +74,12 @@ def _apply_tx_filters(
             | (Transaction.note.ilike(like))
             | (Transaction.group_name.ilike(like))
         )
-    if date_from:
-        try:
-            dt_from = datetime.fromisoformat(date_from)
-            if dt_from.tzinfo is None:
-                dt_from = dt_from.replace(tzinfo=timezone.utc)
-            query = query.filter(Transaction.created_at >= dt_from)
-        except ValueError:
-            pass
-    if date_to:
-        try:
-            dt_to = datetime.fromisoformat(date_to)
-            if dt_to.tzinfo is None:
-                dt_to = dt_to.replace(tzinfo=timezone.utc)
-            query = query.filter(Transaction.created_at <= dt_to)
-        except ValueError:
-            pass
+    dt_from = _parse_date_bound(date_from, end_of_day=False)
+    if dt_from is not None:
+        query = query.filter(Transaction.created_at >= dt_from)
+    dt_to = _parse_date_bound(date_to, end_of_day=True)
+    if dt_to is not None:
+        query = query.filter(Transaction.created_at <= dt_to)
     return query
 
 
@@ -76,6 +88,8 @@ def list_transactions(
     review_status: str = Query(default=""),
     payment_status: str = Query(default=""),
     group_name: str = Query(default=""),
+    plan_id: int | None = Query(default=None),
+    plan_name: str = Query(default=""),
     source: str = Query(default=""),
     search: str = Query(default=""),
     date_from: str = Query(default=""),
@@ -89,6 +103,8 @@ def list_transactions(
         review_status=review_status,
         payment_status=payment_status,
         group_name=group_name,
+        plan_id=plan_id,
+        plan_name=plan_name,
         source=source,
         search=search,
         date_from=date_from,
@@ -229,12 +245,24 @@ def delete_transaction(
 @router.get("/settlements", response_model=list[SettlementOut])
 def list_settlements(
     group_name: str = Query(default=""),
+    search: str = Query(default=""),
+    date_from: str = Query(default=""),
+    date_to: str = Query(default=""),
     _admin: AdminUser = Depends(get_current_admin),
     db: Session = Depends(get_db),
 ) -> list[SettlementOut]:
     q = db.query(Settlement)
     if group_name:
         q = q.filter(Settlement.group_name == group_name)
+    if search.strip():
+        like = f"%{search.strip()}%"
+        q = q.filter((Settlement.group_name.ilike(like)) | (Settlement.note.ilike(like)))
+    dt_from = _parse_date_bound(date_from, end_of_day=False)
+    if dt_from is not None:
+        q = q.filter(Settlement.settled_at >= dt_from)
+    dt_to = _parse_date_bound(date_to, end_of_day=True)
+    if dt_to is not None:
+        q = q.filter(Settlement.settled_at <= dt_to)
     rows = q.order_by(Settlement.settled_at.desc(), Settlement.id.desc()).all()
     return [SettlementOut.model_validate(r) for r in rows]
 
@@ -277,7 +305,10 @@ def delete_settlement(
 def export_transactions(
     format: str = Query(default="xlsx", pattern="^(xlsx|csv)$"),
     review_status: str = Query(default="confirmed"),
+    payment_status: str = Query(default=""),
     group_name: str = Query(default=""),
+    plan_id: int | None = Query(default=None),
+    search: str = Query(default=""),
     date_from: str = Query(default=""),
     date_to: str = Query(default=""),
     _admin: AdminUser = Depends(get_current_admin),
@@ -286,7 +317,10 @@ def export_transactions(
     query = _apply_tx_filters(
         db.query(Transaction),
         review_status=review_status,
+        payment_status=payment_status,
         group_name=group_name,
+        plan_id=plan_id,
+        search=search,
         date_from=date_from,
         date_to=date_to,
     )

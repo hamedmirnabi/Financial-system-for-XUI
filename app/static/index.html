@@ -89,30 +89,31 @@
       <!-- TAB: Dashboard -->
       <section id="tab-dashboard" class="tab-panel active">
         <div class="kpi-grid">
-          <div class="kpi-card">
-            <div class="kpi-label">درآمد امروز</div>
-            <div class="kpi-value" id="kpi-today">—</div>
+          <div class="kpi-card kpi-clickable" data-drilldown="today">
+            <div class="kpi-label">درآمد امروز (پرداخت‌شده) <span class="kpi-hint">جزئیات ↗</span></div>
+            <div class="kpi-value text-success" id="kpi-today">—</div>
           </div>
-          <div class="kpi-card">
-            <div class="kpi-label">درآمد این ماه</div>
-            <div class="kpi-value" id="kpi-month">—</div>
+          <div class="kpi-card kpi-clickable" data-drilldown="this_month">
+            <div class="kpi-label">درآمد این ماه (پرداخت‌شده) <span class="kpi-hint">جزئیات ↗</span></div>
+            <div class="kpi-value text-success" id="kpi-month">—</div>
             <div class="kpi-sub" id="kpi-growth">—</div>
           </div>
-          <div class="kpi-card">
-            <div class="kpi-label">درآمد ماه قبل</div>
+          <div class="kpi-card kpi-clickable" data-drilldown="prev_month">
+            <div class="kpi-label">درآمد ماه قبل <span class="kpi-hint">جزئیات ↗</span></div>
             <div class="kpi-value" id="kpi-prev-month">—</div>
           </div>
-          <div class="kpi-card">
-            <div class="kpi-label">مانده تسویه‌نشده گروه‌ها</div>
+          <div class="kpi-card kpi-clickable" data-drilldown="unpaid">
+            <div class="kpi-label">بدهی پرداخت‌نشده / مانده گروه‌ها <span class="kpi-hint">جزئیات ↗</span></div>
             <div class="kpi-value text-warn" id="kpi-balance">—</div>
+            <div class="kpi-sub" id="kpi-unpaid-sub">—</div>
           </div>
-          <div class="kpi-card">
-            <div class="kpi-label">تخمین تمدیدهای پیشِ‌رو (۱۴ روز)</div>
+          <div class="kpi-card kpi-clickable" data-drilldown="forecast">
+            <div class="kpi-label">تخمین تمدیدهای پیشِ‌رو (۱۴ روز) <span class="kpi-hint">جزئیات ↗</span></div>
             <div class="kpi-value text-info" id="kpi-forecast">—</div>
             <div class="kpi-sub" id="kpi-expiring-count">—</div>
           </div>
-          <div class="kpi-card">
-            <div class="kpi-label">کل کاربران / در انتظار تأیید</div>
+          <div class="kpi-card kpi-clickable" data-drilldown="pending">
+            <div class="kpi-label">کل کاربران / در انتظار تأیید <span class="kpi-hint">مشاهده ↗</span></div>
             <div class="kpi-value" id="kpi-clients-pending">—</div>
           </div>
         </div>
@@ -137,9 +138,10 @@
                   <tr>
                     <th>گروه</th>
                     <th>کاربران</th>
-                    <th>کل درآمد</th>
+                    <th>درآمد پرداخت‌شده</th>
+                    <th>بدهکار</th>
                     <th>تسویه‌شده</th>
-                    <th>مانده بدهی</th>
+                    <th>مانده</th>
                     <th>عملیات</th>
                   </tr>
                 </thead>
@@ -237,17 +239,27 @@
       <!-- TAB: Transactions & Settlements -->
       <section id="tab-transactions" class="tab-panel">
         <div class="toolbar">
-          <input id="tx-search" type="text" placeholder="جستجو در ایمیل، پلن یا توضیحات..." />
+          <input id="tx-search" type="text" placeholder="جستجوی ایمیل کاربر یا توضیحات..." />
           <select id="tx-group-filter"><option value="">همه گروه‌ها</option></select>
+          <select id="tx-plan-filter"><option value="">همه پلن‌ها</option></select>
           <select id="tx-payment-filter">
             <option value="">همه وضعیت‌های پرداخت</option>
             <option value="paid">پرداخت‌شده</option>
-            <option value="unpaid">پرداخت‌نشده</option>
+            <option value="unpaid">پرداخت‌نشده (بدهکار)</option>
             <option value="free">رایگان</option>
           </select>
+          <input id="tx-date-from" type="date" title="از تاریخ" />
+          <input id="tx-date-to" type="date" title="تا تاریخ" />
+          <button id="btn-tx-clear-filters" class="btn btn-ghost">پاک کردن فیلترها</button>
           <button id="btn-manual-tx" class="btn btn-primary">+ تراکنش دستی</button>
           <button id="btn-export-xlsx" class="btn btn-secondary">خروجی Excel</button>
           <button id="btn-export-csv" class="btn btn-secondary">خروجی CSV</button>
+        </div>
+
+        <div id="tx-summary-bar" class="summary-bar">
+          <span>تعداد: <strong id="tx-sum-count">۰</strong></span>
+          <span>جمع پرداخت‌شده: <strong class="text-success" id="tx-sum-paid">۰</strong></span>
+          <span>جمع بدهکار: <strong class="text-warn" id="tx-sum-unpaid">۰</strong></span>
         </div>
 
         <div class="card">

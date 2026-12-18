@@ -26,6 +26,7 @@ class RemoteClient:
     down_bytes: int
     enable: bool
     comment: str = ""
+    native_group: str = ""
     raw_client: dict[str, Any] = field(default_factory=dict)
 
 
@@ -164,8 +165,36 @@ class XUIClient(BaseXUIClient):
             "clients_count": len(clients),
         }
 
+    async def _fetch_native_groups(self) -> dict[str, str]:
+        """Fetch native client groups from 3x-ui v3.x `/panel/api/clients/list`.
+
+        Gracefully returns an empty dict on older 3x-ui v2.x panels that do not expose this endpoint.
+        """
+        group_map: dict[str, str] = {}
+        try:
+            data = await self._request("GET", "/panel/api/clients/list")
+        except XUIClientError:
+            return group_map
+
+        obj = data.get("obj")
+        items = obj if isinstance(obj, list) else (obj.get("items") or obj.get("clients") or [] if isinstance(obj, dict) else [])
+        for item in items:
+            if not isinstance(item, dict):
+                continue
+            em = str(item.get("email") or "").strip().lower()
+            grp = str(
+                item.get("group")
+                or item.get("groupName")
+                or item.get("group_name")
+                or ""
+            ).strip()
+            if em and grp:
+                group_map[em] = grp
+        return group_map
+
     async def list_clients(self) -> list[RemoteClient]:
         data = await self._request("GET", "/panel/api/inbounds/list")
+        native_groups = await self._fetch_native_groups()
         inbounds = data.get("obj") or []
         results: list[RemoteClient] = []
 
@@ -205,6 +234,15 @@ class XUIClient(BaseXUIClient):
                 expiry_ms = int(c.get("expiryTime", stat.get("expiryTime", 0)) or 0)
                 enable = bool(c.get("enable", stat.get("enable", True)))
                 comment = str(c.get("comment") or "")
+                native_group = str(
+                    native_groups.get(email.lower())
+                    or c.get("group")
+                    or c.get("groupName")
+                    or c.get("group_name")
+                    or stat.get("group")
+                    or stat.get("groupName")
+                    or ""
+                ).strip()
 
                 results.append(
                     RemoteClient(
@@ -219,6 +257,7 @@ class XUIClient(BaseXUIClient):
                         down_bytes=down,
                         enable=enable,
                         comment=comment,
+                        native_group=native_group,
                         raw_client=c,
                     )
                 )

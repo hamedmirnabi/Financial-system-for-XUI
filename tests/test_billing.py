@@ -316,3 +316,121 @@ async def test_multi_inbound_deduplication_and_single_billing(client: TestClient
     finally:
         mock_xui._clients = [c for c in mock_xui._clients if c.email != "Storyo_multiuser"]
 
+
+def test_native_3xui_group_realtime_paid_revenue_drilldown_edit_plan_and_filters(client: TestClient):
+    headers = get_auth_headers(client)
+    mock_xui = get_xui_client()
+    now_ms = int(time.time() * 1000)
+
+    # 1. Native 3x-ui group: user without email prefix (like hamedmirnabi) must NOT become Ungrouped
+    native_client = RemoteClient(
+        client_uuid="native-uuid-999",
+        inbound_id=99,
+        inbound_remark="DEAI",
+        email="hamedmirnabi",
+        expiry_time_ms=now_ms + 10 * MS_PER_DAY,
+        total_bytes=50 * BYTES_PER_GB,
+        used_bytes=10 * BYTES_PER_GB,
+        up_bytes=2 * BYTES_PER_GB,
+        down_bytes=8 * BYTES_PER_GB,
+        enable=True,
+        native_group="VIPReseller",
+        raw_client={"id": "native-uuid-999", "email": "hamedmirnabi", "enable": True},
+    )
+    mock_xui._clients.append(native_client)
+    try:
+        client.post("/api/sync/run", headers=headers)
+        found = client.get("/api/clients?search=hamedmirnabi", headers=headers).json()
+        assert len(found) == 1
+        assert found[0]["group_name"] == "VIPReseller"
+
+        # 2. Edit a plan (PUT /api/plans/{id})
+        plans = client.get("/api/plans", headers=headers).json()
+        plan_50 = next(p for p in plans if p["traffic_gb"] == 50 and p["duration_days"] == 30)
+        edited = client.put(
+            f"/api/plans/{plan_50['id']}",
+            headers=headers,
+            json={"name": "۱ ماهه ۵۰ گیگ ویژه", "price": 210000},
+        )
+        assert edited.status_code == 200
+        assert edited.json()["name"] == "۱ ماهه ۵۰ گیگ ویژه"
+        assert edited.json()["price"] == 210000
+
+        # 3. Real-time revenue toggle (paid <-> unpaid)
+        # Renew as UNPAID -> must NOT enter today_revenue yet
+        renew_res = client.post(
+            f"/api/clients/{native_client.client_uuid}/renew",
+            headers=headers,
+            json={"plan_id": plan_50["id"], "payment_status": "unpaid", "reset_traffic": True},
+        )
+        assert renew_res.status_code == 200
+        tx_id = renew_res.json()["id"]
+
+        dash1 = client.get("/api/dashboard/summary", headers=headers).json()
+        assert dash1["kpis"]["today_revenue"] == 0
+        assert dash1["kpis"]["total_unpaid_transactions"] == 210000
+
+        # Drill-down unpaid must list hamedmirnabi
+        dd_unpaid = client.get("/api/dashboard/drilldown?bucket=unpaid", headers=headers).json()
+        assert dd_unpaid["count"] == 1
+        assert dd_unpaid["items"][0]["email"] == "hamedmirnabi"
+        assert dd_unpaid["items"][0]["plan_name"] == "۱ ماهه ۵۰ گیگ ویژه"
+
+        # Confirm payment -> immediately enters today_revenue & this_month_revenue
+        p1 = client.patch(
+            f"/api/transactions/{tx_id}/payment-status",
+            headers=headers,
+            json={"payment_status": "paid"},
+        )
+        assert p1.status_code == 200
+
+        dash2 = client.get("/api/dashboard/summary", headers=headers).json()
+        assert dash2["kpis"]["today_revenue"] == 210000
+        assert dash2["kpis"]["this_month_revenue"] == 210000
+        assert dash2["kpis"]["total_unpaid_transactions"] == 0
+
+        # Drill-down today must list hamedmirnabi
+        dd_today = client.get("/api/dashboard/drilldown?bucket=today", headers=headers).json()
+        assert dd_today["count"] == 1
+        assert dd_today["total_amount"] == 210000
+
+        # Switch back to UNPAID -> immediately subtracts from revenue!
+        p2 = client.patch(
+            f"/api/transactions/{tx_id}/payment-status",
+            headers=headers,
+            json={"payment_status": "unpaid"},
+        )
+        assert p2.status_code == 200
+        dash3 = client.get("/api/dashboard/summary", headers=headers).json()
+        assert dash3["kpis"]["today_revenue"] == 0
+        assert dash3["kpis"]["total_unpaid_transactions"] == 210000
+
+        # 4. Combined transaction filters (date_from, date_to, plan_id, group_name, search) + filtered export
+        from datetime import datetime, timezone
+
+        today_str = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+        filtered = client.get(
+            f"/api/transactions?date_from={today_str}&date_to={today_str}&plan_id={plan_50['id']}&group_name=VIPReseller&search=hamed",
+            headers=headers,
+        ).json()
+        assert len(filtered) == 1
+        assert filtered[0]["email"] == "hamedmirnabi"
+
+        # Future date filter should return 0
+        empty_filtered = client.get(
+            f"/api/transactions?date_from=2099-01-01&plan_id={plan_50['id']}",
+            headers=headers,
+        ).json()
+        assert len(empty_filtered) == 0
+
+        # Export CSV with plan_id & date filter
+        csv_res = client.get(
+            f"/api/transactions/export?format=csv&date_from={today_str}&date_to={today_str}&plan_id={plan_50['id']}&group_name=VIPReseller",
+            headers=headers,
+        )
+        assert csv_res.status_code == 200
+        assert "hamedmirnabi" in csv_res.content.decode("utf-8")
+    finally:
+        mock_xui._clients = [c for c in mock_xui._clients if c.email != "hamedmirnabi"]
+
+

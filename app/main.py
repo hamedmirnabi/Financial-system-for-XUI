@@ -11,7 +11,7 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
 from app.config import get_settings
-from app.database import Base, SessionLocal, engine
+from app.database import Base, SessionLocal, engine, ensure_sqlite_migrations
 from app.routers import auth_router, clients_router, dashboard_router, settings_router, transactions_router
 from app.routers.settings_router import get_runtime_sync_config
 from app.seed import seed_initial_data
@@ -64,6 +64,7 @@ async def _background_sync_loop(stop_event: asyncio.Event) -> None:
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     Base.metadata.create_all(bind=engine)
+    ensure_sqlite_migrations(engine)
     db = SessionLocal()
     try:
         seed_initial_data(db)

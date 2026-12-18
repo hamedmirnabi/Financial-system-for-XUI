@@ -84,9 +84,11 @@ async function api(path, options = {}) {
   return res.json();
 }
 
-function showModal(title, html) {
+function showModal(title, html, wide = false) {
   document.getElementById("modal-title").textContent = title;
   document.getElementById("modal-body").innerHTML = html;
+  const box = document.querySelector("#modal-backdrop .modal-box");
+  if (box) box.classList.toggle("modal-wide", Boolean(wide));
   document.getElementById("modal-backdrop").classList.remove("hidden");
 }
 
@@ -136,12 +138,22 @@ async function loadPlansAndGroups() {
   };
   fillSelect("client-group-filter");
   fillSelect("tx-group-filter");
+
+  const planSel = document.getElementById("tx-plan-filter");
+  if (planSel) {
+    const prevPlan = planSel.value;
+    planSel.innerHTML = `<option value="">همه پلن‌ها</option>` +
+      plans.map((p) => `<option value="${p.id}">${p.name}${p.group_name ? ` [${p.group_name}]` : ""}</option>`).join("");
+    planSel.value = prevPlan;
+  }
+
   renderPlansAndGroupsTables();
 }
 
 async function loadDashboard() {
   const data = await api("/api/dashboard/summary?forecast_days=14");
   state.currency = data.currency || "تومان";
+  state.lastDashboard = data;
   const k = data.kpis;
 
   document.getElementById("kpi-today").textContent = fmtMoney(k.today_revenue);
@@ -149,7 +161,8 @@ async function loadDashboard() {
   const gSign = k.month_growth_pct >= 0 ? "+" : "";
   document.getElementById("kpi-growth").textContent = `${gSign}${k.month_growth_pct}% نسبت به ماه قبل`;
   document.getElementById("kpi-prev-month").textContent = fmtMoney(k.prev_month_revenue);
-  document.getElementById("kpi-balance").textContent = fmtMoney(k.total_outstanding_balance);
+  document.getElementById("kpi-balance").textContent = fmtMoney(k.total_unpaid_transactions);
+  document.getElementById("kpi-unpaid-sub").textContent = `مانده تسویه گروه‌ها: ${fmtMoney(k.total_outstanding_balance)}`;
   document.getElementById("kpi-forecast").textContent = fmtMoney(k.estimated_renewal_revenue);
   document.getElementById("kpi-expiring-count").textContent = `${fmtNum(k.expiring_soon_count)} کاربر نزدیک انقضا`;
   document.getElementById("kpi-clients-pending").textContent = `${fmtNum(k.total_clients)} / ${fmtNum(k.pending_review_count)}`;
@@ -174,14 +187,15 @@ async function loadDashboard() {
     <tr>
       <td><strong>${g.group_name}</strong> ${g.is_free ? '<span class="badge badge-muted">رایگان</span>' : ''}</td>
       <td>${fmtNum(g.clients_count)}</td>
-      <td>${fmtMoney(g.total_revenue)}</td>
-      <td class="text-success">${fmtMoney(g.settled_amount)}</td>
+      <td class="text-success">${fmtMoney(g.total_revenue)}</td>
+      <td class="${g.unpaid_transactions > 0 ? 'text-warn' : 'muted'}">${fmtMoney(g.unpaid_transactions)}</td>
+      <td>${fmtMoney(g.settled_amount)}</td>
       <td class="${g.outstanding_balance > 0 ? 'text-warn' : ''}">${fmtMoney(g.outstanding_balance)}</td>
       <td>
         ${!g.is_free ? `<button class="btn btn-secondary btn-sm" onclick="openSettlementModal('${g.group_name}', ${g.outstanding_balance})">تسویه</button>` : '—'}
       </td>
     </tr>
-  `).join("") || `<tr><td colspan="6" class="muted">داده‌ای ثبت نشده است.</td></tr>`;
+  `).join("") || `<tr><td colspan="7" class="muted">داده‌ای ثبت نشده است.</td></tr>`;
 
   // Expiring clients
   const expBody = document.getElementById("expiring-clients-body");
@@ -193,9 +207,94 @@ async function loadDashboard() {
       <td>${c.used_gb} / ${c.total_gb || '∞'} GB</td>
       <td>${c.estimated_plan}</td>
       <td>${fmtMoney(c.estimated_price)}</td>
-      <td><button class="btn btn-primary btn-sm" onclick="openRenewModal('${c.client_uuid}', ${c.inbound_id}, '${c.email}', '${c.group_name}')">تمدید</button></td>
+      <td><button class="btn btn-primary btn-sm" onclick="openRenewModal('${c.client_uuid}', ${c.inbound_id}, '${c.email}', '${c.group_name}', ${c.inbound_count || 1})">تمدید</button></td>
     </tr>
   `).join("") || `<tr><td colspan="7" class="muted">کاربری در ۱۴ روز آینده منقضی نمی‌شود.</td></tr>`;
+}
+
+async function openDrilldownModal(bucket) {
+  if (bucket === "forecast") {
+    const rows = (state.lastDashboard && state.lastDashboard.expiring_clients) || [];
+    const html = `
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>کاربر</th>
+              <th>گروه</th>
+              <th>مانده (روز)</th>
+              <th>پلن تخمینی</th>
+              <th>مبلغ تخمینی</th>
+              <th>عملیات</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${rows.map((c) => `
+              <tr>
+                <td dir="ltr"><strong>${c.email}</strong></td>
+                <td><span class="badge badge-info">${c.group_name}</span></td>
+                <td><span class="badge ${c.days_remaining <= 2 ? 'badge-danger' : 'badge-warn'}">${c.days_remaining} روز</span></td>
+                <td>${c.estimated_plan}</td>
+                <td>${fmtMoney(c.estimated_price)}</td>
+                <td><button class="btn btn-primary btn-sm" onclick="openRenewModal('${c.client_uuid}', ${c.inbound_id}, '${c.email}', '${c.group_name}', ${c.inbound_count || 1})">تمدید</button></td>
+              </tr>
+            `).join("") || `<tr><td colspan="6" class="muted">کاربری نزدیک انقضا نیست.</td></tr>`}
+          </tbody>
+        </table>
+      </div>
+    `;
+    showModal("کاربران نزدیک به انقضا (۱۴ روز آینده)", html, true);
+    return;
+  }
+
+  const TITLES = {
+    today: "جزئیات درآمد امروز (کاربران تمدیدشده / جدید)",
+    this_month: "جزئیات درآمد این ماه (کاربران تمدیدشده / جدید)",
+    prev_month: "جزئیات درآمد ماه قبل",
+    unpaid: "جزئیات تراکنش‌های پرداخت‌نشده (بدهکار)",
+    pending: "تغییرات در انتظار تأیید",
+  };
+
+  try {
+    const res = await api(`/api/dashboard/drilldown?bucket=${bucket}`);
+    const html = `
+      <div class="summary-bar">
+        <span>تعداد: <strong>${fmtNum(res.count)}</strong></span>
+        <span>جمع مبلغ: <strong class="text-success">${fmtMoney(res.total_amount, res.currency)}</strong></span>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>تاریخ</th>
+              <th>کاربر (Email)</th>
+              <th>گروه</th>
+              <th>نوع رویداد</th>
+              <th>پلن</th>
+              <th>مبلغ</th>
+              <th>وضعیت</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${res.items.map((tx) => `
+              <tr>
+                <td>${fmtDate(tx.created_at)}</td>
+                <td dir="ltr"><strong>${tx.email}</strong></td>
+                <td><span class="badge badge-info">${tx.group_name}</span></td>
+                <td><span class="badge ${tx.event_type === 'new_client' ? 'badge-info' : 'badge-success'}">${EVENT_LABELS[tx.event_type] || tx.event_type}</span></td>
+                <td>${tx.plan_name}</td>
+                <td><strong>${fmtMoney(tx.amount, tx.currency)}</strong></td>
+                <td>${tx.payment_status === 'paid' ? '<span class="badge badge-success">پرداخت‌شده</span>' : '<span class="badge badge-warn">بدهکار</span>'}</td>
+              </tr>
+            `).join("") || `<tr><td colspan="7" class="muted">تراکنشی در این بازه ثبت نشده است.</td></tr>`}
+          </tbody>
+        </table>
+      </div>
+    `;
+    showModal(TITLES[bucket] || "جزئیات", html, true);
+  } catch (err) {
+    toast(err.message, "error");
+  }
 }
 
 function renderMonthlyChart(series) {
@@ -456,15 +555,50 @@ window.rejectTx = async function (txId) {
   }
 };
 
+function getTxFilterParams() {
+  const params = new URLSearchParams();
+  const search = (document.getElementById("tx-search")?.value || "").trim();
+  const group = document.getElementById("tx-group-filter")?.value || "";
+  const planId = document.getElementById("tx-plan-filter")?.value || "";
+  const pay = document.getElementById("tx-payment-filter")?.value || "";
+  const dateFrom = document.getElementById("tx-date-from")?.value || "";
+  const dateTo = document.getElementById("tx-date-to")?.value || "";
+  if (search) params.set("search", search);
+  if (group) params.set("group_name", group);
+  if (planId) params.set("plan_id", planId);
+  if (pay) params.set("payment_status", pay);
+  if (dateFrom) params.set("date_from", dateFrom);
+  if (dateTo) params.set("date_to", dateTo);
+  return params;
+}
+
 async function loadTransactions() {
-  const search = document.getElementById("tx-search").value;
-  const group = document.getElementById("tx-group-filter").value;
-  const pay = document.getElementById("tx-payment-filter").value;
-  const qs = new URLSearchParams({ search, group_name: group, payment_status: pay });
+  const qs = getTxFilterParams();
+  const stQs = new URLSearchParams();
+  if (qs.get("group_name")) stQs.set("group_name", qs.get("group_name"));
+  if (qs.get("search")) stQs.set("search", qs.get("search"));
+  if (qs.get("date_from")) stQs.set("date_from", qs.get("date_from"));
+  if (qs.get("date_to")) stQs.set("date_to", qs.get("date_to"));
+
   const [txs, settlements] = await Promise.all([
     api(`/api/transactions?${qs}`),
-    api("/api/transactions/settlements"),
+    api(`/api/transactions/settlements?${stQs}`),
   ]);
+
+  let paidSum = 0;
+  let unpaidSum = 0;
+  txs.forEach((tx) => {
+    if (tx.review_status === "confirmed") {
+      if (tx.payment_status === "paid") paidSum += Number(tx.amount || 0);
+      else if (tx.payment_status === "unpaid") unpaidSum += Number(tx.amount || 0);
+    }
+  });
+  const countEl = document.getElementById("tx-sum-count");
+  if (countEl) countEl.textContent = fmtNum(txs.length);
+  const paidEl = document.getElementById("tx-sum-paid");
+  if (paidEl) paidEl.textContent = fmtMoney(paidSum);
+  const unpaidEl = document.getElementById("tx-sum-unpaid");
+  if (unpaidEl) unpaidEl.textContent = fmtMoney(unpaidSum);
 
   document.getElementById("tx-table-body").innerHTML = txs.map((tx) => {
     const payBadge = tx.payment_status === "paid"
@@ -490,11 +624,11 @@ async function loadTransactions() {
         <td>${payBadge}</td>
         <td>${revBadge}</td>
         <td>
-          ${tx.payment_status !== "free" ? `<button class="btn btn-secondary btn-sm" onclick="togglePay(${tx.id}, '${nextPay}')">${nextPay === 'paid' ? 'ثبت پرداخت' : 'تغییر به بدهکار'}</button>` : ''}
+          ${tx.payment_status !== "free" ? `<button class="btn btn-secondary btn-sm" onclick="togglePay(${tx.id}, '${nextPay}')">${nextPay === 'paid' ? 'تأیید پرداخت' : 'تغییر به بدهکار'}</button>` : ''}
         </td>
       </tr>
     `;
-  }).join("") || `<tr><td colspan="10" class="muted">تراکنشی ثبت نشده است.</td></tr>`;
+  }).join("") || `<tr><td colspan="10" class="muted">تراکنشی با این فیلترها یافت نشد.</td></tr>`;
 
   document.getElementById("settlements-table-body").innerHTML = settlements.map((s) => `
     <tr>
@@ -514,7 +648,7 @@ window.togglePay = async function (txId, status) {
       method: "PATCH",
       body: { payment_status: status },
     });
-    toast("وضعیت پرداخت به‌روزرسانی شد.");
+    toast(status === "paid" ? "پرداخت تأیید شد و به درآمد اضافه گردید." : "به بدهکار تغییر یافت و از درآمد کسر شد.");
     await Promise.all([loadTransactions(), loadDashboard()]);
   } catch (err) {
     toast(err.message, "error");
@@ -574,11 +708,16 @@ window.deleteSettlement = async function (id) {
 function renderPlansAndGroupsTables() {
   document.getElementById("plans-table-body").innerHTML = state.plans.map((p) => `
     <tr>
-      <td><strong>${p.name}</strong></td>
+      <td><strong>${p.name}</strong> ${!p.is_active ? '<span class="badge badge-muted">غیرفعال</span>' : ''}</td>
       <td>${p.group_name ? `<span class="badge badge-info">${p.group_name}</span>` : '<span class="badge badge-muted">عمومی</span>'}</td>
       <td>${p.duration_days} روز / ${p.traffic_gb || '∞'} GB</td>
       <td><strong>${fmtMoney(p.price, p.currency)}</strong></td>
-      <td><button class="btn btn-danger btn-sm" onclick="deletePlan(${p.id})">حذف</button></td>
+      <td>
+        <div class="btn-row">
+          <button class="btn btn-secondary btn-sm" onclick="openEditPlanModal(${p.id})">ویرایش</button>
+          <button class="btn btn-danger btn-sm" onclick="deletePlan(${p.id})">حذف</button>
+        </div>
+      </td>
     </tr>
   `).join("");
 
@@ -588,10 +727,111 @@ function renderPlansAndGroupsTables() {
       <td dir="ltr">${g.match_type}: <code>${g.pattern}</code></td>
       <td>${g.is_free ? '<span class="badge badge-warn">بله (رایگان)</span>' : 'خیر'}</td>
       <td>${g.priority}</td>
-      <td><button class="btn btn-danger btn-sm" onclick="deleteGroup(${g.id})">حذف</button></td>
+      <td>
+        <div class="btn-row">
+          <button class="btn btn-secondary btn-sm" onclick="openEditGroupModal(${g.id})">ویرایش</button>
+          <button class="btn btn-danger btn-sm" onclick="deleteGroup(${g.id})">حذف</button>
+        </div>
+      </td>
     </tr>
   `).join("");
 }
+
+window.openEditPlanModal = function (planId) {
+  const plan = state.plans.find((p) => p.id === planId);
+  if (!plan) return;
+  const gOpts = state.groups
+    .map((g) => `<option value="${g.id}" ${plan.group_id === g.id ? "selected" : ""}>${g.name}</option>`)
+    .join("");
+  showModal(`ویرایش پلن: ${plan.name}`, `
+    <form id="edit-plan-form">
+      <div class="form-group"><label>نام پلن</label><input id="ep-name" value="${plan.name}" required /></div>
+      <div class="form-row">
+        <div class="form-group"><label>مدت (روز)</label><input id="ep-days" type="number" min="0" value="${plan.duration_days}" required /></div>
+        <div class="form-group"><label>حجم (GB — صفر=نامحدود)</label><input id="ep-gb" type="number" min="0" step="0.5" value="${plan.traffic_gb}" required /></div>
+      </div>
+      <div class="form-row">
+        <div class="form-group"><label>قیمت (${plan.currency || state.currency})</label><input id="ep-price" type="number" min="0" value="${plan.price}" required /></div>
+        <div class="form-group"><label>اختصاصی گروه</label><select id="ep-group"><option value="">عمومی (همه گروه‌ها)</option>${gOpts}</select></div>
+      </div>
+      <div class="form-row">
+        <div class="form-group"><label>تلورانس روز (Auto-Sync)</label><input id="ep-tol-days" type="number" min="0" max="30" value="${plan.tolerance_days}" /></div>
+        <div class="form-group"><label>تلورانس حجم GB</label><input id="ep-tol-gb" type="number" min="0" step="0.5" value="${plan.tolerance_gb}" /></div>
+      </div>
+      <div class="form-group">
+        <label class="checkbox-row"><input id="ep-reset" type="checkbox" ${plan.reset_traffic_on_renew ? "checked" : ""} /><span>ریست مصرف هنگام تمدید</span></label>
+        <label class="checkbox-row"><input id="ep-active" type="checkbox" ${plan.is_active ? "checked" : ""} /><span>پلن فعال است</span></label>
+      </div>
+      <button type="submit" class="btn btn-primary btn-full">ذخیره تغییرات پلن</button>
+    </form>
+  `);
+  document.getElementById("edit-plan-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    try {
+      const gid = document.getElementById("ep-group").value;
+      await api(`/api/plans/${planId}`, {
+        method: "PUT",
+        body: {
+          name: document.getElementById("ep-name").value,
+          duration_days: Number(document.getElementById("ep-days").value),
+          traffic_gb: Number(document.getElementById("ep-gb").value),
+          price: Number(document.getElementById("ep-price").value),
+          group_id: gid ? Number(gid) : null,
+          tolerance_days: Number(document.getElementById("ep-tol-days").value),
+          tolerance_gb: Number(document.getElementById("ep-tol-gb").value),
+          reset_traffic_on_renew: document.getElementById("ep-reset").checked,
+          is_active: document.getElementById("ep-active").checked,
+        },
+      });
+      closeModal();
+      toast("پلن با موفقیت ویرایش شد.");
+      await Promise.all([loadPlansAndGroups(), loadDashboard()]);
+    } catch (err) { toast(err.message, "error"); }
+  });
+};
+
+window.openEditGroupModal = function (groupId) {
+  const grp = state.groups.find((g) => g.id === groupId);
+  if (!grp) return;
+  showModal(`ویرایش گروه: ${grp.name}`, `
+    <form id="edit-group-form">
+      <div class="form-group"><label>نام گروه / نماینده</label><input id="eg-name" value="${grp.name}" required /></div>
+      <div class="form-row">
+        <div class="form-group"><label>نوع تطبیق Email</label>
+          <select id="eg-type">
+            <option value="prefix" ${grp.match_type === "prefix" ? "selected" : ""}>پیشوند (Prefix)</option>
+            <option value="suffix" ${grp.match_type === "suffix" ? "selected" : ""}>پسوند (Suffix)</option>
+            <option value="regex" ${grp.match_type === "regex" ? "selected" : ""}>عبارت منظم (Regex)</option>
+          </select>
+        </div>
+        <div class="form-group"><label>الگو (Pattern)</label><input id="eg-pattern" value="${grp.pattern}" required /></div>
+      </div>
+      <div class="form-row">
+        <div class="form-group"><label>اولویت</label><input id="eg-prio" type="number" value="${grp.priority}" required /></div>
+        <div class="form-group"><label class="checkbox-row mt-12"><input id="eg-free" type="checkbox" ${grp.is_free ? "checked" : ""} /><span>گروه رایگان (معاف از درآمد)</span></label></div>
+      </div>
+      <button type="submit" class="btn btn-primary btn-full">ذخیره تغییرات گروه</button>
+    </form>
+  `);
+  document.getElementById("edit-group-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    try {
+      await api(`/api/groups/${groupId}`, {
+        method: "PUT",
+        body: {
+          name: document.getElementById("eg-name").value,
+          match_type: document.getElementById("eg-type").value,
+          pattern: document.getElementById("eg-pattern").value,
+          priority: Number(document.getElementById("eg-prio").value),
+          is_free: document.getElementById("eg-free").checked,
+        },
+      });
+      closeModal();
+      toast("قانون گروه ویرایش و کاربران مجدداً دسته‌بندی شدند.");
+      await Promise.all([loadPlansAndGroups(), loadDashboard()]);
+    } catch (err) { toast(err.message, "error"); }
+  });
+};
 
 window.deletePlan = async function (id) {
   try {
@@ -632,8 +872,9 @@ async function loadSyncSettings() {
 
 async function downloadExport(format) {
   try {
-    const group = document.getElementById("tx-group-filter").value;
-    const qs = new URLSearchParams({ format, group_name: group, review_status: "confirmed" });
+    const qs = getTxFilterParams();
+    qs.set("format", format);
+    qs.set("review_status", "confirmed");
     const res = await fetch(`/api/transactions/export?${qs}`, {
       headers: { Authorization: `Bearer ${state.token}` },
     });
@@ -651,6 +892,13 @@ async function downloadExport(format) {
 }
 
 // Event Listeners
+document.querySelectorAll(".kpi-clickable").forEach((card) => {
+  card.addEventListener("click", () => {
+    const bucket = card.dataset.drilldown;
+    if (bucket) openDrilldownModal(bucket);
+  });
+});
+
 document.getElementById("login-form").addEventListener("submit", async (e) => {
   e.preventDefault();
   const errEl = document.getElementById("login-error");
@@ -701,7 +949,7 @@ const runSyncNow = async () => {
   try {
     const log = await api("/api/sync/run", { method: "POST" });
     toast(`همگام‌سازی انجام شد (${log.clients_scanned} کاربر، ${log.events_detected} رویداد).`);
-    await Promise.all([loadDashboard(), loadSyncSettings()]);
+    await Promise.all([loadPlansAndGroups(), loadDashboard(), loadSyncSettings()]);
   } catch (err) { toast(err.message, "error"); }
 };
 document.getElementById("btn-quick-sync").addEventListener("click", runSyncNow);
@@ -714,7 +962,19 @@ document.getElementById("client-status-filter").addEventListener("change", loadC
 
 document.getElementById("tx-search").addEventListener("input", loadTransactions);
 document.getElementById("tx-group-filter").addEventListener("change", loadTransactions);
+document.getElementById("tx-plan-filter").addEventListener("change", loadTransactions);
 document.getElementById("tx-payment-filter").addEventListener("change", loadTransactions);
+document.getElementById("tx-date-from").addEventListener("change", loadTransactions);
+document.getElementById("tx-date-to").addEventListener("change", loadTransactions);
+document.getElementById("btn-tx-clear-filters").addEventListener("click", () => {
+  document.getElementById("tx-search").value = "";
+  document.getElementById("tx-group-filter").value = "";
+  document.getElementById("tx-plan-filter").value = "";
+  document.getElementById("tx-payment-filter").value = "";
+  document.getElementById("tx-date-from").value = "";
+  document.getElementById("tx-date-to").value = "";
+  loadTransactions();
+});
 document.getElementById("btn-export-xlsx").addEventListener("click", () => downloadExport("xlsx"));
 document.getElementById("btn-export-csv").addEventListener("click", () => downloadExport("csv"));
 document.getElementById("btn-open-settlement").addEventListener("click", () => openSettlementModal());
