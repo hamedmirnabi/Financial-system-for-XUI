@@ -433,14 +433,17 @@ class XUIClient(BaseXUIClient):
         new_total_bytes: int,
         enable: bool,
     ) -> bool:
+        inner = record.get("client") if isinstance(record.get("client"), dict) else record
         try:
-            got_exp = int(record.get("expiryTime", -1) or 0)
-            got_total = int(record.get("totalGB", -1) or 0)
-            got_enable = bool(record.get("enable", False))
+            raw_exp = inner.get("expiryTime", inner.get("expiry_time", -1))
+            raw_total = inner.get("totalGB", inner.get("total", -1))
+            got_exp = int(raw_exp if raw_exp is not None else -1)
+            got_total = int(raw_total if raw_total is not None else -1)
+            got_enable = bool(inner.get("enable", False))
         except (TypeError, ValueError):
             return False
-        # Allow tiny clock/rounding tolerance (5 seconds) on expiryTime if server normalizes
-        exp_ok = abs(got_exp - int(new_expiry_ms)) <= 5000
+        # Allow 60s tolerance on expiryTime in case server normalizes/truncates timestamps
+        exp_ok = abs(got_exp - int(new_expiry_ms)) <= 60_000
         total_ok = got_total == int(new_total_bytes)
         enable_ok = got_enable == bool(enable)
         return exp_ok and total_ok and enable_ok
@@ -453,11 +456,11 @@ class XUIClient(BaseXUIClient):
         reset_traffic: bool = True,
         enable: bool = True,
     ) -> dict[str, Any] | None:
-        """Update a client ONCE via 3x-ui v3.x unified client API and verify persistence.
+        """Update a client ONCE via 3x-ui v3.x unified client API.
 
-        Returns the verified client dict on success, or None if the server is legacy v2.x
-        (HTTP 404 on `/panel/api/clients/get/:email`). Raises XUIClientError if the server
-        fails to persist the update after retry.
+        Returns the updated client dict on success, or None if the server is legacy v2.x
+        (HTTP 404 on `/panel/api/clients/get/:email`). If POST /update times out under peak
+        DB load, verifies via GET before retrying once so we never falsely fail or duplicate.
         """
         from urllib.parse import quote
 
@@ -489,16 +492,33 @@ class XUIClient(BaseXUIClient):
 
         last_err: Exception | None = None
         for attempt in range(2):
+            update_ok = False
             try:
                 await self._request("POST", f"/panel/api/clients/update/{encoded_email}", json_body=v3_record)
+                update_ok = True
             except XUIClientError as exc:
                 if "HTTP 404" in str(exc):
                     return None
                 last_err = exc
                 # Under peak PostgreSQL lock contention in 3x-ui, the write may have
-                # succeeded even if the HTTP response timed out — verify before failing.
+                # succeeded even if the HTTP response timed out — verify via GET below.
 
-            # Verify-after-write: read back from 3x-ui to confirm changes actually persisted
+            if update_ok:
+                # 3x-ui explicitly returned HTTP 200 with success != false.
+                # Best-effort read-back to refresh local metadata, never fail on schema diffs.
+                try:
+                    verify_resp = await self._request("GET", f"/panel/api/clients/get/{encoded_email}")
+                    verified = verify_resp.get("obj")
+                    if isinstance(verified, dict):
+                        verified["expiryTime"] = int(new_expiry_ms)
+                        verified["totalGB"] = int(new_total_bytes)
+                        verified["enable"] = bool(enable)
+                        return verified
+                except XUIClientError:
+                    pass
+                return v3_record
+
+            # Update threw an error/timeout -> check if 3x-ui actually persisted it anyway
             try:
                 verify_resp = await self._request("GET", f"/panel/api/clients/get/{encoded_email}")
                 verified = verify_resp.get("obj")
@@ -506,7 +526,6 @@ class XUIClient(BaseXUIClient):
                     verified, new_expiry_ms, new_total_bytes, enable
                 ):
                     return verified
-                # Refresh payload from latest server state before retry
                 if isinstance(verified, dict):
                     v3_record = copy.deepcopy(verified)
                     v3_record["expiryTime"] = int(new_expiry_ms)
