@@ -110,6 +110,15 @@ class BaseXUIClient:
             results.append(updated)
         return results
 
+    async def set_client_enable(
+        self,
+        *,
+        email: str,
+        targets: list[tuple[int, str, dict[str, Any]]],
+        enable: bool,
+    ) -> None:
+        raise NotImplementedError
+
 
 class XUIClient(BaseXUIClient):
     """Async REST client for MHSanaei/3x-ui (v2.x & v3.x).
@@ -591,6 +600,45 @@ class XUIClient(BaseXUIClient):
             enable=enable,
         )
 
+    async def set_client_enable(
+        self,
+        *,
+        email: str,
+        targets: list[tuple[int, str, dict[str, Any]]],
+        enable: bool,
+    ) -> None:
+        from urllib.parse import quote
+
+        encoded_email = quote(email, safe="")
+        try:
+            get_resp = await self._request("GET", f"/panel/api/clients/get/{encoded_email}")
+            obj = get_resp.get("obj")
+            if isinstance(obj, dict):
+                v3_record = copy.deepcopy(obj)
+                v3_record["enable"] = bool(enable)
+                await self._request("POST", f"/panel/api/clients/update/{encoded_email}", json_body=v3_record)
+                return
+        except XUIClientError as exc:
+            if "HTTP 404" not in str(exc):
+                raise
+
+        # Legacy 3x-ui v2.x fallback
+        live_clients = await self.list_clients()
+        for inbound_id, client_uuid, raw_client in targets:
+            target = next(
+                (c for c in live_clients if c.inbound_id == inbound_id and c.client_uuid == client_uuid),
+                None,
+            )
+            base_client = copy.deepcopy(target.raw_client if target else (raw_client or {}))
+            if not base_client:
+                base_client = {"id": client_uuid, "email": email}
+            base_client["enable"] = bool(enable)
+            payload = {
+                "id": int(inbound_id),
+                "settings": json.dumps({"clients": [base_client]}, ensure_ascii=False),
+            }
+            await self._request("POST", f"/panel/api/inbounds/updateClient/{client_uuid}", json_body=payload)
+
     async def renew_client(
         self,
         inbound_id: int,
@@ -860,6 +908,19 @@ class MockXUIClient(BaseXUIClient):
                 client.raw_client["enable"] = bool(enable)
                 return copy.deepcopy(client)
         raise XUIClientError(f"کاربر {email} در حالت Mock یافت نشد.")
+
+    async def set_client_enable(
+        self,
+        *,
+        email: str,
+        targets: list[tuple[int, str, dict[str, Any]]],
+        enable: bool,
+    ) -> None:
+        norm = email.strip().lower()
+        for client in self._clients:
+            if client.email.strip().lower() == norm:
+                client.enable = bool(enable)
+                client.raw_client["enable"] = bool(enable)
 
 
 _mock_singleton: MockXUIClient | None = None

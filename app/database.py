@@ -76,6 +76,20 @@ def ensure_sqlite_migrations(db_engine) -> None:
                 if col_name not in user_cols:
                     conn.exec_driver_sql(ddl)
 
+        tx_cols = {
+            row[1]
+            for row in conn.exec_driver_sql("PRAGMA table_info(transactions)").fetchall()
+        }
+        if tx_cols:
+            tx_migrations = [
+                ("auto_disable_if_unpaid", "ALTER TABLE transactions ADD COLUMN auto_disable_if_unpaid BOOLEAN NOT NULL DEFAULT 0"),
+                ("auto_disable_at", "ALTER TABLE transactions ADD COLUMN auto_disable_at DATETIME"),
+                ("auto_disabled_at", "ALTER TABLE transactions ADD COLUMN auto_disabled_at DATETIME"),
+            ]
+            for col_name, ddl in tx_migrations:
+                if col_name not in tx_cols:
+                    conn.exec_driver_sql(ddl)
+
 
 def get_db() -> Generator[Session, None, None]:
     db = SessionLocal()

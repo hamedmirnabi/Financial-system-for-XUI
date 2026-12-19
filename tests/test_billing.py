@@ -667,5 +667,97 @@ async def test_no_false_pending_on_first_connect_and_traffic_glitch():
         db.close()
 
 
+@pytest.mark.asyncio
+async def test_groups_debt_summary_and_7day_unpaid_auto_disable(client: TestClient):
+    """Verify:
+    1. Creating/renewing a client with `auto_disable_if_unpaid=True` sets a 7-day deadline.
+    2. `/api/transactions/groups-debt` returns accurate per-group unpaid count, unpaid amount,
+       settled amount, and net debt.
+    3. Once `auto_disable_at` passes while still unpaid, Auto-Sync disables the user on 3x-ui.
+    4. Marking that invoice as `paid` automatically re-enables the user on 3x-ui.
+    """
+    from datetime import datetime, timedelta, timezone
+    from app.services.sync_engine import enforce_overdue_unpaid_disables
+
+    headers = get_auth_headers(client)
+    mock_xui = get_xui_client()
+
+    # Baseline sync
+    assert client.post("/api/sync/run", headers=headers).status_code == 200
+    plans = client.get("/api/plans", headers=headers).json()
+    plan_50 = next(p for p in plans if p["traffic_gb"] == 50 and p["duration_days"] == 30)
+
+    # Create unpaid Lucifer client with 7-day auto-disable checked
+    create_resp = client.post(
+        "/api/clients",
+        headers=headers,
+        json={
+            "email": "Lucifer_autodis",
+            "inbound_ids": [1],
+            "plan_id": plan_50["id"],
+            "group_name": "Lucifer",
+            "payment_status": "unpaid",
+            "auto_disable_if_unpaid": True,
+            "auto_disable_days": 7,
+        },
+    )
+    assert create_resp.status_code == 200, create_resp.text
+    tx = create_resp.json()["transaction"]
+    assert tx["auto_disable_if_unpaid"] is True
+    assert tx["auto_disable_at"] is not None
+    assert tx["auto_disabled_at"] is None
+
+    try:
+        # Check /api/transactions/groups-debt for Lucifer
+        debt_rows = client.get("/api/transactions/groups-debt?group_name=Lucifer", headers=headers).json()
+        assert len(debt_rows) == 1
+        assert debt_rows[0]["group_name"] == "Lucifer"
+        assert debt_rows[0]["unpaid_count"] == 1
+        assert debt_rows[0]["unpaid_amount"] == plan_50["price"]
+        assert debt_rows[0]["net_debt"] == plan_50["price"]
+
+        # Simulate 8 days passing (overdue!)
+        db = SessionLocal()
+        try:
+            db_tx = db.query(Transaction).filter(Transaction.id == tx["id"]).first()
+            db_tx.auto_disable_at = datetime.now(timezone.utc) - timedelta(hours=1)
+            db.commit()
+
+            disabled_count = await enforce_overdue_unpaid_disables(db, mock_xui)
+            assert disabled_count == 1
+
+            # Verify user is disabled on 3x-ui (mock)
+            remote_user = next(c for c in mock_xui._clients if c.email == "Lucifer_autodis")
+            assert remote_user.enable is False
+
+            db.refresh(db_tx)
+            assert db_tx.auto_disabled_at is not None
+        finally:
+            db.close()
+
+        # Now mark invoice as paid -> user must automatically be re-enabled on 3x-ui!
+        pay_resp = client.patch(
+            f"/api/transactions/{tx['id']}/payment-status",
+            headers=headers,
+            json={"payment_status": "paid"},
+        )
+        assert pay_resp.status_code == 200, pay_resp.text
+        updated_tx = pay_resp.json()
+        assert updated_tx["payment_status"] == "paid"
+        assert updated_tx["auto_disable_if_unpaid"] is False
+        assert updated_tx["auto_disabled_at"] is None
+
+        remote_user_after = next(c for c in mock_xui._clients if c.email == "Lucifer_autodis")
+        assert remote_user_after.enable is True
+
+        # Group debt for Lucifer should now be 0 unpaid
+        debt_after = client.get("/api/transactions/groups-debt?group_name=Lucifer", headers=headers).json()
+        assert debt_after[0]["unpaid_count"] == 0
+        assert debt_after[0]["unpaid_amount"] == 0
+    finally:
+        mock_xui._clients = [c for c in mock_xui._clients if c.email != "Lucifer_autodis"]
+
+
+
 
 

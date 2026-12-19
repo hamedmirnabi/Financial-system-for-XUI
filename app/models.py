@@ -125,6 +125,9 @@ class Transaction(Base):
     review_status: Mapped[str] = mapped_column(String(24), default="confirmed", nullable=False, index=True)
 
     note: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    auto_disable_if_unpaid: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    auto_disable_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True, index=True)
+    auto_disabled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False, index=True)
     approved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 

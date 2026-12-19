@@ -11,7 +11,7 @@
   <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.7/dist/chart.umd.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/qrcodejs@1.0.0/qrcode.min.js"></script>
   <script src="https://unpkg.com/lucide@0.468.0/dist/umd/lucide.min.js"></script>
-  <link rel="stylesheet" href="/static/styles.css?v=7" />
+  <link rel="stylesheet" href="/static/styles.css?v=8" />
 </head>
 <body>
   <!-- Login View -->
@@ -373,10 +373,28 @@
 
         <div class="card mt-16">
           <div class="card-header">
-            <h3><i data-lucide="hand-coins"></i><span>تاریخچه تسویه‌حساب گروه‌ها</span></h3>
+            <h3><i data-lucide="hand-coins"></i><span>تسویه‌حساب گروه‌ها</span></h3>
             <button id="btn-open-settlement" class="btn btn-primary btn-sm" data-admin-only="true">
               <i data-lucide="plus"></i><span>ثبت تسویه‌حساب</span>
             </button>
+          </div>
+          <div class="table-wrap" style="margin-bottom:18px">
+            <table>
+              <thead>
+                <tr>
+                  <th>گروه / نماینده</th>
+                  <th>تعداد فاکتور بدهکار</th>
+                  <th>جمع مبلغ بدهکار</th>
+                  <th>تسویه‌شده</th>
+                  <th>مانده بدهی</th>
+                  <th data-admin-only="true">عملیات</th>
+                </tr>
+              </thead>
+              <tbody id="groups-debt-table-body"></tbody>
+            </table>
+          </div>
+          <div class="card-header" style="padding-top:12px;border-top:1px solid var(--border)">
+            <h3 style="font-size:13px;color:var(--text-muted)"><i data-lucide="history"></i><span>تاریخچه تسویه‌های ثبت‌شده</span></h3>
           </div>
           <div class="table-wrap">
             <table>
@@ -562,6 +580,6 @@
     </div>
   </div>
 
-  <script src="/static/app.js?v=7"></script>
+  <script src="/static/app.js?v=8"></script>
 </body>
 </html>

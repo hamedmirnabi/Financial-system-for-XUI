@@ -4,6 +4,7 @@ import csv
 import io
 import json
 import time
+from collections import defaultdict
 from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -19,6 +20,7 @@ from app.models import AdminUser, ClientSnapshot, GroupRule, Plan, Settlement, T
 from app.schemas import (
     ApproveTransactionRequest,
     ChangeTransactionPlanRequest,
+    GroupDebtSummaryOut,
     ManualTransactionCreate,
     RejectTransactionRequest,
     SettlementCreate,
@@ -217,7 +219,7 @@ def reject_transaction(
 
 
 @router.patch("/{tx_id}/payment-status", response_model=TransactionOut)
-def update_payment_status(
+async def update_payment_status(
     tx_id: int,
     payload: UpdatePaymentStatusRequest,
     user: AdminUser = Depends(get_current_admin),
@@ -228,9 +230,39 @@ def update_payment_status(
         raise HTTPException(status_code=404, detail="تراکنش یافت نشد.")
     if not is_super_admin(user) and tx.group_name != (user.allowed_group or "__NONE__"):
         raise HTTPException(status_code=403, detail="دسترسی به تراکنش این گروه مجاز نیست.")
+
+    was_auto_disabled = tx.auto_disabled_at is not None
     tx.payment_status = payload.payment_status
     if payload.payment_status == "free":
         tx.amount = 0.0
+
+    if payload.payment_status in ("paid", "free"):
+        tx.auto_disable_if_unpaid = False
+        tx.auto_disable_at = None
+        if was_auto_disabled:
+            # Automatically re-enable user on 3x-ui once their overdue invoice is paid
+            norm = normalize_email(tx.email)
+            user_snaps = [s for s in db.query(ClientSnapshot).all() if normalize_email(s.email) == norm]
+            targets: list[tuple[int, str, dict]] = []
+            for snap in user_snaps:
+                try:
+                    raw_client = json.loads(snap.raw_client_json or "{}")
+                except ValueError:
+                    raw_client = {}
+                targets.append((snap.inbound_id, snap.client_uuid, raw_client))
+            try:
+                async with get_sync_lock():
+                    xui = get_xui_client()
+                    await xui.set_client_enable(email=tx.email, targets=targets, enable=True)
+                    now_dt = datetime.now(timezone.utc)
+                    for snap in user_snaps:
+                        snap.enable = True
+                        snap.last_synced_at = now_dt
+                    tx.auto_disabled_at = None
+            except XUIClientError:
+                # Payment status still updates even if 3x-ui re-enable fails transiently
+                pass
+
     db.commit()
     db.refresh(tx)
     return TransactionOut.model_validate(tx)
@@ -382,7 +414,80 @@ def delete_transaction(
     return {"ok": True}
 
 
-# --- Settlements ---
+# --- Group Debt Summary & Settlements ---
+@router.get("/groups-debt", response_model=list[GroupDebtSummaryOut])
+def list_groups_debt_summary(
+    group_name: str = Query(default=""),
+    date_from: str = Query(default=""),
+    date_to: str = Query(default=""),
+    user: AdminUser = Depends(get_current_admin),
+    db: Session = Depends(get_db),
+) -> list[GroupDebtSummaryOut]:
+    """Return per-group unpaid invoice count, unpaid amount, settled amount, and net debt."""
+    settings = get_settings()
+    effective_group = group_name if is_super_admin(user) else (user.allowed_group or "__NONE__")
+
+    tx_q = _apply_tx_filters(
+        db.query(Transaction),
+        review_status="confirmed",
+        group_name=effective_group,
+        date_from=date_from,
+        date_to=date_to,
+    )
+    txs = tx_q.all()
+
+    st_q = db.query(Settlement)
+    if effective_group:
+        st_q = st_q.filter(Settlement.group_name == effective_group)
+    dt_from = _parse_date_bound(date_from, end_of_day=False)
+    if dt_from is not None:
+        st_q = st_q.filter(Settlement.settled_at >= dt_from)
+    dt_to = _parse_date_bound(date_to, end_of_day=True)
+    if dt_to is not None:
+        st_q = st_q.filter(Settlement.settled_at <= dt_to)
+    settlements = st_q.all()
+
+    agg: dict[str, dict] = defaultdict(
+        lambda: {
+            "unpaid_count": 0,
+            "unpaid_amount": 0.0,
+            "paid_count": 0,
+            "paid_amount": 0.0,
+            "settled_amount": 0.0,
+        }
+    )
+
+    for tx in txs:
+        g = tx.group_name or "Ungrouped"
+        if tx.payment_status == "unpaid":
+            agg[g]["unpaid_count"] += 1
+            agg[g]["unpaid_amount"] += float(tx.amount or 0.0)
+        elif tx.payment_status == "paid":
+            agg[g]["paid_count"] += 1
+            agg[g]["paid_amount"] += float(tx.amount or 0.0)
+
+    for st in settlements:
+        g = st.group_name or "Ungrouped"
+        agg[g]["settled_amount"] += float(st.amount or 0.0)
+
+    results = [
+        GroupDebtSummaryOut(
+            group_name=g,
+            unpaid_count=vals["unpaid_count"],
+            unpaid_amount=vals["unpaid_amount"],
+            paid_count=vals["paid_count"],
+            paid_amount=vals["paid_amount"],
+            settled_amount=vals["settled_amount"],
+            net_debt=max(vals["unpaid_amount"] - vals["settled_amount"], 0.0),
+            currency=settings.default_currency,
+        )
+        for g, vals in agg.items()
+        if vals["unpaid_count"] > 0 or vals["settled_amount"] > 0 or vals["paid_count"] > 0
+    ]
+    results.sort(key=lambda r: (-r.unpaid_amount, -r.net_debt, r.group_name.lower()))
+    return results
+
+
 @router.get("/settlements", response_model=list[SettlementOut])
 def list_settlements(
     group_name: str = Query(default=""),

@@ -831,6 +831,10 @@ async function openCreateClientModal() {
           <input id="cc-first-use" type="checkbox" checked />
           <span>شروع شمارش زمان پس از اولین اتصال (Start After First Use)</span>
         </label>
+        <label class="checkbox-row" style="margin-top:6px">
+          <input id="cc-auto-disable" type="checkbox" />
+          <span>غیرفعال‌سازی خودکار پس از ۷ روز در صورت عدم پرداخت</span>
+        </label>
       </div>
 
       <div class="form-group">
@@ -847,6 +851,15 @@ async function openCreateClientModal() {
       <button type="submit" class="btn btn-primary btn-full mt-12">ساخت کاربر و دریافت QR</button>
     </form>
   `, false);
+
+  const ccPayEl = document.getElementById("cc-payment");
+  const ccAutoDisEl = document.getElementById("cc-auto-disable");
+  ccAutoDisEl.addEventListener("change", () => {
+    if (ccAutoDisEl.checked) ccPayEl.value = "unpaid";
+  });
+  ccPayEl.addEventListener("change", () => {
+    if (ccPayEl.value !== "unpaid") ccAutoDisEl.checked = false;
+  });
 
   document.getElementById("btn-gen-email").addEventListener("click", () => {
     const grp = document.getElementById("cc-group").value;
@@ -881,7 +894,9 @@ async function openCreateClientModal() {
           start_after_first_use: document.getElementById("cc-first-use").checked,
           group_name: document.getElementById("cc-group").value,
           enable: true,
-          payment_status: document.getElementById("cc-payment").value,
+          payment_status: ccPayEl.value,
+          auto_disable_if_unpaid: ccAutoDisEl.checked,
+          auto_disable_days: 7,
         },
       });
       toast(`کاربر ${res.share.email} ساخته شد و فاکتور ثبت گردید.`);
@@ -956,11 +971,21 @@ window.openRenewModal = function (clientUuid, inboundId, email, groupName, inbou
       <div class="form-group">
         <label class="checkbox-row"><input id="rn-reset" type="checkbox" checked /><span>ریست مصرف فعلی کاربر در 3x-ui</span></label>
         <label class="checkbox-row"><input id="rn-extend" type="checkbox" checked /><span>اضافه شدن روزها به تاریخ انقضای فعلی</span></label>
+        <label class="checkbox-row"><input id="rn-auto-disable" type="checkbox" /><span>غیرفعال‌سازی خودکار پس از ۷ روز در صورت عدم پرداخت</span></label>
       </div>
       <div class="form-group"><label>توضیحات</label><input id="rn-note" type="text" placeholder="مثلاً واریز به کارت..." /></div>
       <button type="submit" class="btn btn-primary btn-full">اعمال تمدید و ثبت فاکتور</button>
     </form>
   `);
+
+  const rnPayEl = document.getElementById("rn-payment");
+  const rnAutoDisEl = document.getElementById("rn-auto-disable");
+  rnAutoDisEl.addEventListener("change", () => {
+    if (rnAutoDisEl.checked) rnPayEl.value = "unpaid";
+  });
+  rnPayEl.addEventListener("change", () => {
+    if (rnPayEl.value !== "unpaid") rnAutoDisEl.checked = false;
+  });
 
   const planSel = document.getElementById("rn-plan");
   const syncFromPlan = () => {
@@ -988,7 +1013,9 @@ window.openRenewModal = function (clientUuid, inboundId, email, groupName, inbou
           custom_price: Number(document.getElementById("rn-price").value),
           reset_traffic: document.getElementById("rn-reset").checked,
           extend_from_existing: document.getElementById("rn-extend").checked,
-          payment_status: document.getElementById("rn-payment").value,
+          payment_status: rnPayEl.value,
+          auto_disable_if_unpaid: rnAutoDisEl.checked,
+          auto_disable_days: 7,
           note: document.getElementById("rn-note").value,
         },
       });
@@ -1096,14 +1123,25 @@ function getTxFilterParams() {
 async function loadTransactions() {
   const qs = getTxFilterParams();
   const stQs = new URLSearchParams();
-  if (qs.get("group_name")) stQs.set("group_name", qs.get("group_name"));
+  const debtQs = new URLSearchParams();
+  if (qs.get("group_name")) {
+    stQs.set("group_name", qs.get("group_name"));
+    debtQs.set("group_name", qs.get("group_name"));
+  }
   if (qs.get("search")) stQs.set("search", qs.get("search"));
-  if (qs.get("date_from")) stQs.set("date_from", qs.get("date_from"));
-  if (qs.get("date_to")) stQs.set("date_to", qs.get("date_to"));
+  if (qs.get("date_from")) {
+    stQs.set("date_from", qs.get("date_from"));
+    debtQs.set("date_from", qs.get("date_from"));
+  }
+  if (qs.get("date_to")) {
+    stQs.set("date_to", qs.get("date_to"));
+    debtQs.set("date_to", qs.get("date_to"));
+  }
 
-  const [txs, settlements] = await Promise.all([
+  const [txs, settlements, groupsDebt] = await Promise.all([
     api(`/api/transactions?${qs}`),
     api(`/api/transactions/settlements?${stQs}`),
+    api(`/api/transactions/groups-debt?${debtQs}`),
   ]);
 
   let paidSum = 0;
@@ -1127,6 +1165,11 @@ async function loadTransactions() {
       : tx.payment_status === "unpaid"
         ? '<span class="badge badge-warn">پرداخت‌نشده</span>'
         : '<span class="badge badge-muted">رایگان</span>';
+    const autoDisHint = tx.auto_disabled_at
+      ? '<div class="text-danger" style="font-size:11px;margin-top:3px">غیرفعال‌شده (بدهی)</div>'
+      : (tx.auto_disable_if_unpaid && tx.auto_disable_at && tx.payment_status === "unpaid"
+        ? `<div class="muted" style="font-size:11px;margin-top:3px">قطع خودکار: ${fmtDate(tx.auto_disable_at)}</div>`
+        : '');
     const revBadge = tx.review_status === "confirmed"
       ? '<span class="badge badge-success">قطعی</span>'
       : tx.review_status === "pending_review"
@@ -1142,7 +1185,7 @@ async function loadTransactions() {
         <td>${tx.plan_name}</td>
         <td class="muted">${SOURCE_LABELS[tx.source] || tx.source}</td>
         <td><strong>${fmtMoney(tx.amount, tx.currency)}</strong></td>
-        <td>${payBadge}</td>
+        <td>${payBadge}${autoDisHint}</td>
         <td>${revBadge}</td>
         <td>
           <div class="btn-row">
@@ -1156,6 +1199,20 @@ async function loadTransactions() {
   }).join("") || `<tr><td colspan="10" class="muted">تراکنشی با این فیلترها یافت نشد.</td></tr>`;
 
   const admin = isAdmin();
+  const debtEl = document.getElementById("groups-debt-table-body");
+  if (debtEl) {
+    debtEl.innerHTML = groupsDebt.map((g) => `
+      <tr>
+        <td><span class="badge badge-info">${g.group_name}</span></td>
+        <td><strong>${fmtNum(g.unpaid_count)}</strong> <span class="muted">فاکتور</span></td>
+        <td class="${g.unpaid_amount > 0 ? 'text-warn' : 'muted'}"><strong>${fmtMoney(g.unpaid_amount, g.currency)}</strong></td>
+        <td class="text-success">${fmtMoney(g.settled_amount, g.currency)}</td>
+        <td class="${g.net_debt > 0 ? 'text-danger' : 'text-success'}"><strong>${fmtMoney(g.net_debt, g.currency)}</strong></td>
+        ${admin ? `<td><button class="btn btn-secondary btn-sm" onclick="openSettlementModal('${g.group_name}')">+ تسویه</button></td>` : ''}
+      </tr>
+    `).join("") || `<tr><td colspan="${admin ? 6 : 5}" class="muted">بدهی یا فاکتوری برای گروه‌ها ثبت نشده است.</td></tr>`;
+  }
+
   document.getElementById("settlements-table-body").innerHTML = settlements.map((s) => `
     <tr>
       <td>${s.id}</td>

@@ -433,6 +433,9 @@ async def _run_sync_cycle_locked(db: Session, xui_client: BaseXUIClient) -> Sync
             if old_key not in seen_keys:
                 db.delete(old_snap)
 
+        # Enforce 7-day unpaid auto-disable policy
+        await _enforce_overdue_unpaid_disables_locked(db, xui_client, now_dt)
+
         log.finished_at = datetime.now(timezone.utc)
         log.status = "baseline" if is_baseline else "success"
         log.clients_scanned = len(remote_by_email)
@@ -455,6 +458,81 @@ async def _run_sync_cycle_locked(db: Session, xui_client: BaseXUIClient) -> Sync
         db.add(err_log)
         db.commit()
         return err_log
+
+
+async def _enforce_overdue_unpaid_disables_locked(
+    db: Session,
+    xui_client: BaseXUIClient,
+    now_dt: datetime,
+) -> int:
+    """Disable any 3x-ui clients whose unpaid transaction passed `auto_disable_at`."""
+    candidates = (
+        db.query(Transaction)
+        .filter(
+            Transaction.auto_disable_if_unpaid.is_(True),
+            Transaction.payment_status == "unpaid",
+            Transaction.review_status == "confirmed",
+            Transaction.auto_disabled_at.is_(None),
+            Transaction.auto_disable_at.is_not(None),
+        )
+        .all()
+    )
+    if not candidates:
+        return 0
+
+    disabled_count = 0
+    all_snaps = db.query(ClientSnapshot).all()
+    snaps_by_email: dict[str, list[ClientSnapshot]] = defaultdict(list)
+    for s in all_snaps:
+        snaps_by_email[normalize_email(s.email)].append(s)
+
+    for tx in candidates:
+        due_dt = tx.auto_disable_at
+        if due_dt is None:
+            continue
+        if due_dt.tzinfo is None:
+            due_dt = due_dt.replace(tzinfo=timezone.utc)
+        if due_dt > now_dt:
+            continue
+
+        norm = normalize_email(tx.email)
+        user_snaps = snaps_by_email.get(norm, [])
+        targets: list[tuple[int, str, dict]] = []
+        for snap in user_snaps:
+            try:
+                raw_client = json.loads(snap.raw_client_json or "{}")
+            except ValueError:
+                raw_client = {}
+            targets.append((snap.inbound_id, snap.client_uuid, raw_client))
+
+        try:
+            await xui_client.set_client_enable(
+                email=tx.email,
+                targets=targets,
+                enable=False,
+            )
+        except Exception:
+            # Keep auto_disabled_at as None so next sync cycle retries cleanly
+            continue
+
+        for snap in user_snaps:
+            snap.enable = False
+            snap.last_synced_at = now_dt
+        tx.auto_disabled_at = now_dt
+        suffix = "[غیرفعال خودکار پس از ۷ روز عدم پرداخت]"
+        if suffix not in (tx.note or ""):
+            tx.note = f"{tx.note} {suffix}".strip()
+        disabled_count += 1
+
+    return disabled_count
+
+
+async def enforce_overdue_unpaid_disables(db: Session, xui_client: BaseXUIClient) -> int:
+    async with get_sync_lock():
+        count = await _enforce_overdue_unpaid_disables_locked(db, xui_client, datetime.now(timezone.utc))
+        if count:
+            db.commit()
+        return count
 
 
 def reclassify_snapshots(db: Session) -> int:

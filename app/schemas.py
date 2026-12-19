@@ -172,6 +172,8 @@ class RenewClientRequest(BaseModel):
     reset_traffic: bool = True
     extend_from_existing: bool = True
     payment_status: Literal["paid", "unpaid", "free"] = "paid"
+    auto_disable_if_unpaid: bool = False
+    auto_disable_days: int = Field(default=7, ge=1, le=90)
     note: str = ""
 
 
@@ -196,6 +198,9 @@ class TransactionOut(BaseModel):
     payment_status: str
     review_status: str
     note: str
+    auto_disable_if_unpaid: bool = False
+    auto_disable_at: datetime | None = None
+    auto_disabled_at: datetime | None = None
     created_at: datetime
     approved_at: datetime | None
 
@@ -257,6 +262,17 @@ class SettlementOut(BaseModel):
     settled_at: datetime
 
 
+class GroupDebtSummaryOut(BaseModel):
+    group_name: str
+    unpaid_count: int
+    unpaid_amount: float
+    paid_count: int
+    paid_amount: float
+    settled_amount: float
+    net_debt: float
+    currency: str
+
+
 # --- Sync ---
 class SyncLogOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
@@ -300,6 +316,8 @@ class CreateClientRequest(BaseModel):
     sub_id: str = ""
     hysteria_auth: str = ""
     payment_status: Literal["paid", "unpaid", "free"] = "unpaid"
+    auto_disable_if_unpaid: bool = False
+    auto_disable_days: int = Field(default=7, ge=1, le=90)
     note: str = ""
 
 

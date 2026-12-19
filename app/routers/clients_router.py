@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 import time
 from collections import defaultdict
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.orm import Session
@@ -270,6 +270,7 @@ async def create_client_with_billing(
             price = 0.0
             payment_status = "free"
 
+        enable_auto_disable = bool(payload.auto_disable_if_unpaid and payment_status == "unpaid")
         tx = Transaction(
             client_uuid=primary_uuid,
             inbound_id=primary_inbound,
@@ -287,6 +288,8 @@ async def create_client_with_billing(
             payment_status=payment_status,
             review_status="confirmed",
             note=payload.note or f"ساخت کاربر جدید توسط {user.username}",
+            auto_disable_if_unpaid=enable_auto_disable,
+            auto_disable_at=(now_dt + timedelta(days=payload.auto_disable_days)) if enable_auto_disable else None,
             created_at=now_dt,
             approved_at=now_dt,
         )
@@ -475,6 +478,7 @@ async def renew_client(
             snap.last_synced_at = now_dt
 
         inbounds_note = f" ({len(all_snaps)} اینباند)" if len(all_snaps) > 1 else ""
+        enable_auto_disable = bool(payload.auto_disable_if_unpaid and payment_status == "unpaid")
         tx = Transaction(
             client_uuid=primary_snap.client_uuid,
             inbound_id=primary_snap.inbound_id,
@@ -492,6 +496,8 @@ async def renew_client(
             payment_status=payment_status,
             review_status="confirmed",
             note=(payload.note or f"تمدید تک‌کلیکی توسط {user.username}") + inbounds_note,
+            auto_disable_if_unpaid=enable_auto_disable,
+            auto_disable_at=(now_dt + timedelta(days=payload.auto_disable_days)) if enable_auto_disable else None,
             created_at=now_dt,
             approved_at=now_dt,
         )
