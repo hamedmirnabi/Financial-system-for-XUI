@@ -1771,9 +1771,35 @@ function closeMobileSidebar() {
   document.body.style.overflow = "";
 }
 
+function applyDesktopSidebarState(collapsed) {
+  const shell = document.getElementById("app-shell");
+  if (shell) {
+    shell.classList.toggle("sidebar-collapsed", Boolean(collapsed));
+  }
+  localStorage.setItem("warpdrive_sidebar_collapsed", collapsed ? "1" : "0");
+  const iconEl = document.getElementById("desktop-sidebar-icon");
+  if (iconEl) {
+    iconEl.setAttribute("data-lucide", collapsed ? "panel-right-open" : "panel-right-close");
+    refreshIcons();
+  }
+  setTimeout(() => {
+    state.revenueChart?.resize();
+    state.groupChart?.resize();
+  }, 240);
+}
+
+function toggleDesktopSidebar() {
+  const shell = document.getElementById("app-shell");
+  const isCollapsed = shell?.classList.contains("sidebar-collapsed");
+  applyDesktopSidebarState(!isCollapsed);
+}
+
+applyDesktopSidebarState(localStorage.getItem("warpdrive_sidebar_collapsed") === "1");
+
 document.getElementById("btn-mobile-menu")?.addEventListener("click", openMobileSidebar);
 document.getElementById("btn-sidebar-close")?.addEventListener("click", closeMobileSidebar);
 document.getElementById("sidebar-backdrop")?.addEventListener("click", closeMobileSidebar);
+document.getElementById("btn-desktop-sidebar-toggle")?.addEventListener("click", toggleDesktopSidebar);
 document.addEventListener("keydown", (e) => {
   if (e.key === "Escape") closeMobileSidebar();
 });

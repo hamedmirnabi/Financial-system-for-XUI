@@ -11,7 +11,7 @@
   <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.7/dist/chart.umd.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/qrcodejs@1.0.0/qrcode.min.js"></script>
   <script src="https://unpkg.com/lucide@0.468.0/dist/umd/lucide.min.js"></script>
-  <link rel="stylesheet" href="/static/styles.css?v=11" />
+  <link rel="stylesheet" href="/static/styles.css?v=12" />
 </head>
 <body>
   <!-- Login View -->
@@ -97,6 +97,9 @@
         <div class="topbar-right">
           <button id="btn-mobile-menu" type="button" class="icon-btn mobile-only" aria-label="باز کردن منو">
             <i data-lucide="menu"></i>
+          </button>
+          <button id="btn-desktop-sidebar-toggle" type="button" class="icon-btn desktop-only" title="باز / بسته کردن منوی کناری" aria-label="باز / بسته کردن منوی کناری">
+            <i id="desktop-sidebar-icon" data-lucide="panel-right-close"></i>
           </button>
           <h2 id="page-title">داشبورد</h2>
           <span id="role-scope-badge" class="badge badge-info hidden"></span>
@@ -595,6 +598,6 @@
     </div>
   </div>
 
-  <script src="/static/app.js?v=11"></script>
+  <script src="/static/app.js?v=12"></script>
 </body>
 </html>

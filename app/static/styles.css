@@ -237,6 +237,7 @@ svg.lucide {
 
 .sidebar {
   width: 244px;
+  min-width: 244px;
   height: 100vh;
   background: var(--sidebar-bg);
   color: var(--sidebar-text);
@@ -246,10 +247,34 @@ svg.lucide {
   padding: 16px 12px;
   flex-shrink: 0;
   overflow-y: auto;
+  overflow-x: hidden;
+  transition: width 0.22s cubic-bezier(0.22, 1, 0.36, 1),
+              min-width 0.22s cubic-bezier(0.22, 1, 0.36, 1),
+              padding 0.22s cubic-bezier(0.22, 1, 0.36, 1),
+              opacity 0.18s ease,
+              border-color 0.18s ease;
+}
+
+.sidebar > * {
+  min-width: 220px;
+}
+
+.app-shell.sidebar-collapsed .sidebar {
+  width: 0;
+  min-width: 0;
+  padding-left: 0;
+  padding-right: 0;
+  border-left-color: transparent;
+  opacity: 0;
+  pointer-events: none;
 }
 
 .mobile-only {
   display: none;
+}
+
+.desktop-only {
+  display: inline-flex;
 }
 
 .sidebar-backdrop {
@@ -1216,6 +1241,10 @@ textarea:focus {
     display: inline-flex;
   }
 
+  .desktop-only {
+    display: none;
+  }
+
   .app-shell {
     display: block;
     height: auto;
@@ -1223,14 +1252,19 @@ textarea:focus {
     overflow: visible;
   }
 
-  .sidebar {
+  .sidebar,
+  .app-shell.sidebar-collapsed .sidebar {
     position: fixed;
     top: 0;
     right: 0;
     bottom: 0;
     width: 272px;
+    min-width: 0;
     max-width: 84vw;
     height: 100dvh;
+    padding: 16px 12px;
+    opacity: 1;
+    pointer-events: auto;
     z-index: 300;
     border-left: 1px solid var(--sidebar-border-strong);
     box-shadow: var(--shadow-lg);
@@ -1238,7 +1272,8 @@ textarea:focus {
     transition: transform 0.22s cubic-bezier(0.22, 1, 0.36, 1);
   }
 
-  .sidebar.open {
+  .sidebar.open,
+  .app-shell.sidebar-collapsed .sidebar.open {
     transform: translateX(0);
   }
 
