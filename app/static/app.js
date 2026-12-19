@@ -1756,8 +1756,28 @@ document.getElementById("login-form").addEventListener("submit", async (e) => {
   }
 });
 
+function openMobileSidebar() {
+  document.getElementById("app-sidebar")?.classList.add("open");
+  document.getElementById("sidebar-backdrop")?.classList.remove("hidden");
+  document.body.style.overflow = "hidden";
+}
+
+function closeMobileSidebar() {
+  document.getElementById("app-sidebar")?.classList.remove("open");
+  document.getElementById("sidebar-backdrop")?.classList.add("hidden");
+  document.body.style.overflow = "";
+}
+
+document.getElementById("btn-mobile-menu")?.addEventListener("click", openMobileSidebar);
+document.getElementById("btn-sidebar-close")?.addEventListener("click", closeMobileSidebar);
+document.getElementById("sidebar-backdrop")?.addEventListener("click", closeMobileSidebar);
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape") closeMobileSidebar();
+});
+
 document.querySelectorAll(".nav-item").forEach((btn) => {
   btn.addEventListener("click", async () => {
+    closeMobileSidebar();
     const tab = btn.dataset.tab;
     document.querySelectorAll(".nav-item").forEach((b) => b.classList.remove("active"));
     btn.classList.add("active");

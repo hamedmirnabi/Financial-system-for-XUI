@@ -11,7 +11,7 @@
   <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.7/dist/chart.umd.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/qrcodejs@1.0.0/qrcode.min.js"></script>
   <script src="https://unpkg.com/lucide@0.468.0/dist/umd/lucide.min.js"></script>
-  <link rel="stylesheet" href="/static/styles.css?v=8" />
+  <link rel="stylesheet" href="/static/styles.css?v=9" />
 </head>
 <body>
   <!-- Login View -->
@@ -41,10 +41,16 @@
 
   <!-- Main App Shell -->
   <div id="app-shell" class="app-shell hidden">
-    <aside class="sidebar">
+    <div id="sidebar-backdrop" class="sidebar-backdrop hidden"></div>
+    <aside id="app-sidebar" class="sidebar">
       <div class="sidebar-header">
-        <div class="brand-mark"><i data-lucide="zap"></i></div>
-        <div class="sidebar-title">WarpDrive</div>
+        <div class="sidebar-brand-group">
+          <div class="brand-mark"><i data-lucide="zap"></i></div>
+          <div class="sidebar-title">WarpDrive</div>
+        </div>
+        <button id="btn-sidebar-close" type="button" class="icon-btn mobile-only" aria-label="بستن منو">
+          <i data-lucide="x"></i>
+        </button>
       </div>
 
       <nav class="sidebar-nav">
@@ -83,6 +89,9 @@
     <main class="main-content">
       <header class="topbar">
         <div class="topbar-right">
+          <button id="btn-mobile-menu" type="button" class="icon-btn mobile-only" aria-label="باز کردن منو">
+            <i data-lucide="menu"></i>
+          </button>
           <h2 id="page-title">داشبورد</h2>
           <span id="role-scope-badge" class="badge badge-info hidden"></span>
         </div>
@@ -580,6 +589,6 @@
     </div>
   </div>
 
-  <script src="/static/app.js?v=8"></script>
+  <script src="/static/app.js?v=9"></script>
 </body>
 </html>
