@@ -323,17 +323,20 @@ async function loadDashboard() {
   // Groups breakdown
   const gbBody = document.getElementById("groups-breakdown-body");
   const admin = isAdmin();
-  gbBody.innerHTML = data.groups_breakdown.map((g) => `
+  gbBody.innerHTML = data.groups_breakdown.map((g) => {
+    const groupTotal = Number(g.total_revenue || 0) + Number(g.unpaid_transactions || 0);
+    return `
     <tr>
       <td><strong>${g.group_name}</strong> ${g.is_free ? '<span class="badge badge-muted">رایگان</span>' : ''}</td>
       <td class="num">${fmtNum(g.clients_count)}</td>
       <td class="text-success num">${fmtMoney(g.total_revenue)}</td>
       <td class="${g.unpaid_transactions > 0 ? 'text-warn' : 'muted'} num">${fmtMoney(g.unpaid_transactions)}</td>
       <td class="num">${fmtMoney(g.settled_amount)}</td>
-      <td class="${g.outstanding_balance > 0 ? 'text-warn' : ''} num">${fmtMoney(g.outstanding_balance)}</td>
-      ${admin ? `<td>${!g.is_free ? `<button class="btn btn-secondary btn-sm" onclick="openSettlementModal('${g.group_name}', ${g.outstanding_balance})">تسویه</button>` : '—'}</td>` : ''}
+      <td class="${groupTotal > 0 ? 'text-info' : 'muted'} num"><strong>${fmtMoney(groupTotal)}</strong></td>
+      ${admin ? `<td>${!g.is_free ? `<button class="btn btn-secondary btn-sm" onclick="openSettlementModal('${g.group_name}', ${g.unpaid_transactions})">تسویه</button>` : '—'}</td>` : ''}
     </tr>
-  `).join("") || `<tr><td colspan="${admin ? 7 : 6}" class="muted">داده‌ای ثبت نشده است.</td></tr>`;
+  `;
+  }).join("") || `<tr><td colspan="${admin ? 7 : 6}" class="muted">داده‌ای ثبت نشده است.</td></tr>`;
 
   // Paginated Expiring Clients (5 per page)
   state.expiringPage = 1;
