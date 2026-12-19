@@ -1,6 +1,6 @@
 const state = {
   token: localStorage.getItem("xui_billing_token") || "",
-  theme: localStorage.getItem("warpdrive_theme") || "dark",
+  theme: localStorage.getItem("warpdrive_theme_v2") || "light",
   user: null,
   currency: "تومان",
   plans: [],
@@ -35,9 +35,9 @@ function refreshIcons() {
 }
 
 function applyTheme(theme) {
-  state.theme = theme === "light" ? "light" : "dark";
+  state.theme = theme === "dark" ? "dark" : "light";
   document.documentElement.setAttribute("data-theme", state.theme);
-  localStorage.setItem("warpdrive_theme", state.theme);
+  localStorage.setItem("warpdrive_theme_v2", state.theme);
   const iconEl = document.getElementById("theme-icon");
   if (iconEl) {
     iconEl.setAttribute("data-lucide", state.theme === "dark" ? "sun" : "moon");
@@ -354,12 +354,12 @@ function fmtShortFaDate(isoDate) {
 function getChartThemeTokens() {
   const isLight = state.theme === "light";
   return {
-    accent: isLight ? "#2563eb" : "#3b82f6",
-    accentFill: isLight ? "rgba(37, 99, 235, 0.12)" : "rgba(59, 130, 246, 0.16)",
-    barBg: isLight ? "rgba(37, 99, 235, 0.85)" : "rgba(59, 130, 246, 0.82)",
-    tick: isLight ? "#6b7280" : "#9ca3af",
-    grid: isLight ? "rgba(17, 24, 39, 0.06)" : "rgba(255, 255, 255, 0.06)",
-    tooltipBg: isLight ? "#111827" : "#1b1f28",
+    accent: isLight ? "#0f5c4d" : "#2dd4bf",
+    accentFill: isLight ? "rgba(15, 92, 77, 0.08)" : "rgba(45, 212, 191, 0.12)",
+    barBg: isLight ? "#0f5c4d" : "rgba(45, 212, 191, 0.78)",
+    tick: isLight ? "#6c7873" : "#8ea69f",
+    grid: isLight ? "rgba(17, 24, 22, 0.06)" : "rgba(235, 245, 240, 0.06)",
+    tooltipBg: "#0d211d",
   };
 }
 
@@ -404,19 +404,19 @@ function renderRevenueChart() {
         data: values,
         borderColor: tk.accent,
         backgroundColor: tk.accentFill,
-        borderWidth: 2.2,
+        borderWidth: 2,
         fill: true,
-        tension: 0.35,
-        pointRadius: 3,
-        pointHoverRadius: 5,
+        tension: 0.25,
+        pointRadius: 2.5,
+        pointHoverRadius: 4.5,
         pointBackgroundColor: tk.accent,
       }
     : {
         label: `درآمد (${state.currency})`,
         data: values,
         backgroundColor: tk.barBg,
-        borderRadius: 6,
-        maxBarThickness: 36,
+        borderRadius: 3,
+        maxBarThickness: 32,
       };
 
   state.revenueChart = new Chart(ctx, {
@@ -431,7 +431,7 @@ function renderRevenueChart() {
         tooltip: {
           backgroundColor: tk.tooltipBg,
           padding: 10,
-          cornerRadius: 8,
+          cornerRadius: 6,
           callbacks: {
             label: (c) => ` ${fmtMoney(c.parsed.y)} (${fmtNum(counts[c.dataIndex] || 0)} تراکنش)`,
           },
@@ -475,8 +475,8 @@ function renderGroupChart() {
         label: `درآمد پرداخت‌شده (${state.currency})`,
         data: rows.map((r) => r.total_revenue),
         backgroundColor: tk.barBg,
-        borderRadius: 6,
-        maxBarThickness: 24,
+        borderRadius: 3,
+        maxBarThickness: 22,
       }],
     },
     options: {
@@ -488,7 +488,7 @@ function renderGroupChart() {
         tooltip: {
           backgroundColor: tk.tooltipBg,
           padding: 10,
-          cornerRadius: 8,
+          cornerRadius: 6,
           callbacks: {
             label: (c) => ` ${fmtMoney(c.parsed.x)}`,
           },

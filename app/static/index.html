@@ -1,27 +1,27 @@
 <!DOCTYPE html>
-<html lang="fa" dir="rtl" data-theme="dark">
+<html lang="fa" dir="rtl" data-theme="light">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>WarpDrive</title>
-  <meta name="description" content="WarpDrive — سامانه مدیریت مالی، فروش و نمایندگی" />
+  <title>WarpDrive — سامانه مالی و حسابداری</title>
+  <meta name="description" content="WarpDrive — سامانه مدیریت مالی، حسابداری و نمایندگی" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Vazirmatn:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
   <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.7/dist/chart.umd.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/qrcodejs@1.0.0/qrcode.min.js"></script>
   <script src="https://unpkg.com/lucide@0.468.0/dist/umd/lucide.min.js"></script>
-  <link rel="stylesheet" href="/static/styles.css?v=10" />
+  <link rel="stylesheet" href="/static/styles.css?v=11" />
 </head>
 <body>
   <!-- Login View -->
   <div id="login-view" class="login-wrapper">
     <div class="login-card">
       <div class="brand-logo">
-        <div class="brand-mark"><i data-lucide="zap"></i></div>
+        <div class="brand-mark"><i data-lucide="landmark"></i></div>
         <div>
           <h1>WarpDrive</h1>
-          <p>ورود به پنل مدیریت مالی و اشتراک‌ها</p>
+          <p>ورود به سامانه حسابداری و مدیریت اشتراک‌ها</p>
         </div>
       </div>
       <form id="login-form">
@@ -45,8 +45,11 @@
     <aside id="app-sidebar" class="sidebar">
       <div class="sidebar-header">
         <div class="sidebar-brand-group">
-          <div class="brand-mark"><i data-lucide="zap"></i></div>
-          <div class="sidebar-title">WarpDrive</div>
+          <div class="brand-mark"><i data-lucide="landmark"></i></div>
+          <div class="sidebar-brand-text">
+            <div class="sidebar-title">WarpDrive</div>
+            <div class="sidebar-subtitle">سیستم مالی و حسابداری</div>
+          </div>
         </div>
         <button id="btn-sidebar-close" type="button" class="icon-btn mobile-only" aria-label="بستن منو">
           <i data-lucide="x"></i>
@@ -54,6 +57,7 @@
       </div>
 
       <nav class="sidebar-nav">
+        <div class="sidebar-section-label">عملیات مالی</div>
         <button class="nav-item active" data-tab="dashboard">
           <span class="nav-item-label"><i data-lucide="layout-dashboard"></i><span>داشبورد</span></span>
         </button>
@@ -67,6 +71,8 @@
         <button class="nav-item" data-tab="transactions">
           <span class="nav-item-label"><i data-lucide="receipt-text"></i><span>تراکنش‌ها و تسویه</span></span>
         </button>
+
+        <div class="sidebar-section-label" data-admin-only="true">مدیریت سیستم</div>
         <button class="nav-item" data-tab="plans" data-admin-only="true">
           <span class="nav-item-label"><i data-lucide="layers"></i><span>پلن‌ها و گروه‌ها</span></span>
         </button>
@@ -99,7 +105,7 @@
           <span id="last-sync-pill" class="pill"><i data-lucide="activity"></i><span id="last-sync-text">آخرین همگام‌سازی: —</span></span>
 
           <button id="btn-theme-toggle" type="button" class="icon-btn" title="تغییر تم روشن / تیره">
-            <i id="theme-icon" data-lucide="sun"></i>
+            <i id="theme-icon" data-lucide="moon"></i>
           </button>
 
           <!-- Clickable User Profile Dropdown -->
@@ -162,7 +168,7 @@
           </div>
           <div class="kpi-card kpi-clickable" data-drilldown="forecast">
             <div class="kpi-label">
-              <span class="kpi-label-left"><i data-lucide="sparkles" class="kpi-icon"></i>تخمین تمدیدهای ۱۴ روزه</span>
+              <span class="kpi-label-left"><i data-lucide="calendar-clock" class="kpi-icon"></i>تخمین تمدیدهای ۱۴ روزه</span>
               <span class="kpi-hint">جزئیات ↗</span>
             </div>
             <div class="kpi-value text-info num" id="kpi-forecast">—</div>
@@ -589,6 +595,6 @@
     </div>
   </div>
 
-  <script src="/static/app.js?v=10"></script>
+  <script src="/static/app.js?v=11"></script>
 </body>
 </html>
