@@ -25,6 +25,7 @@ from app.services.sync_engine import (
     _aggregate_expiry_ms,
     _resolve_client_group,
     _upsert_snapshot,
+    get_sync_lock,
     normalize_email,
 )
 from app.services.xui_client import BYTES_PER_GB, XUIClientError, get_xui_client
@@ -222,75 +223,76 @@ async def create_client_with_billing(
     total_bytes = int(round(traffic_gb * BYTES_PER_GB)) if traffic_gb > 0 else 0
 
     xui = get_xui_client()
-    try:
-        created_rows, sub_id = await xui.create_client(
-            email=email,
-            inbound_ids=payload.inbound_ids,
-            expiry_time_ms=expiry_time_ms,
-            total_bytes=total_bytes,
-            limit_ip=payload.limit_ip,
-            hwid_limit=payload.hwid_limit,
-            reset_days=payload.reset_days,
-            group=target_group,
-            comment=payload.comment,
-            tg_id=payload.tg_id,
-            enable=payload.enable,
-            client_uuid=payload.uuid,
-            password=payload.password,
-            sub_id=payload.sub_id,
-            hysteria_auth=payload.hysteria_auth,
-        )
-    except XUIClientError as exc:
-        raise HTTPException(status_code=502, detail=str(exc)) from exc
-
-    now_dt = datetime.now(timezone.utc)
-    rules = db.query(GroupRule).all()
-    group_match = _resolve_client_group(db, email, target_group, rules)
-
-    # Anti-duplicate guard: persist snapshots immediately
-    primary_uuid = payload.uuid.strip() or email
-    primary_inbound = payload.inbound_ids[0]
-    for remote in created_rows:
-        primary_uuid = remote.client_uuid
-        primary_inbound = remote.inbound_id
-        existing = (
-            db.query(ClientSnapshot)
-            .filter(
-                ClientSnapshot.inbound_id == remote.inbound_id,
-                ClientSnapshot.client_uuid == remote.client_uuid,
+    async with get_sync_lock():
+        try:
+            created_rows, sub_id = await xui.create_client(
+                email=email,
+                inbound_ids=payload.inbound_ids,
+                expiry_time_ms=expiry_time_ms,
+                total_bytes=total_bytes,
+                limit_ip=payload.limit_ip,
+                hwid_limit=payload.hwid_limit,
+                reset_days=payload.reset_days,
+                group=target_group,
+                comment=payload.comment,
+                tg_id=payload.tg_id,
+                enable=payload.enable,
+                client_uuid=payload.uuid,
+                password=payload.password,
+                sub_id=payload.sub_id,
+                hysteria_auth=payload.hysteria_auth,
             )
-            .first()
+        except XUIClientError as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+        now_dt = datetime.now(timezone.utc)
+        rules = db.query(GroupRule).all()
+        group_match = _resolve_client_group(db, email, target_group, rules)
+
+        # Anti-duplicate guard: persist snapshots immediately
+        primary_uuid = payload.uuid.strip() or email
+        primary_inbound = payload.inbound_ids[0]
+        for remote in created_rows:
+            primary_uuid = remote.client_uuid
+            primary_inbound = remote.inbound_id
+            existing = (
+                db.query(ClientSnapshot)
+                .filter(
+                    ClientSnapshot.inbound_id == remote.inbound_id,
+                    ClientSnapshot.client_uuid == remote.client_uuid,
+                )
+                .first()
+            )
+            _upsert_snapshot(db, existing, remote, group_match, now_dt)
+
+        payment_status = payload.payment_status
+        if group_match.is_free and payload.custom_price is None:
+            price = 0.0
+            payment_status = "free"
+
+        tx = Transaction(
+            client_uuid=primary_uuid,
+            inbound_id=primary_inbound,
+            email=email,
+            group_name=group_match.group_name,
+            plan_id=plan.id if plan else None,
+            plan_name=plan_name,
+            source="billing_panel",
+            event_type="new_client",
+            delta_days=float(days),
+            delta_gb=float(traffic_gb),
+            target_total_gb=float(traffic_gb),
+            amount=0.0 if payment_status == "free" else float(price),
+            currency=currency,
+            payment_status=payment_status,
+            review_status="confirmed",
+            note=payload.note or f"ساخت کاربر جدید توسط {user.username}",
+            created_at=now_dt,
+            approved_at=now_dt,
         )
-        _upsert_snapshot(db, existing, remote, group_match, now_dt)
-
-    payment_status = payload.payment_status
-    if group_match.is_free and payload.custom_price is None:
-        price = 0.0
-        payment_status = "free"
-
-    tx = Transaction(
-        client_uuid=primary_uuid,
-        inbound_id=primary_inbound,
-        email=email,
-        group_name=group_match.group_name,
-        plan_id=plan.id if plan else None,
-        plan_name=plan_name,
-        source="billing_panel",
-        event_type="new_client",
-        delta_days=float(days),
-        delta_gb=float(traffic_gb),
-        target_total_gb=float(traffic_gb),
-        amount=0.0 if payment_status == "free" else float(price),
-        currency=currency,
-        payment_status=payment_status,
-        review_status="confirmed",
-        note=payload.note or f"ساخت کاربر جدید توسط {user.username}",
-        created_at=now_dt,
-        approved_at=now_dt,
-    )
-    db.add(tx)
-    db.commit()
-    db.refresh(tx)
+        db.add(tx)
+        db.commit()
+        db.refresh(tx)
 
     xui_sub_base = await xui.get_subscription_base_url()
     sub_base = _get_effective_sub_base(db, xui_sub_base)
@@ -432,58 +434,68 @@ async def renew_client(
     xui = get_xui_client()
     now_dt = datetime.now(timezone.utc)
 
+    targets: list[tuple[int, str, dict]] = []
     for snap in all_snaps:
-        raw_client = {}
         try:
             raw_client = json.loads(snap.raw_client_json or "{}")
         except ValueError:
             raw_client = {}
+        targets.append((snap.inbound_id, snap.client_uuid, raw_client))
 
+    async with get_sync_lock():
         try:
-            updated_remote = await xui.renew_client(
-                inbound_id=snap.inbound_id,
-                client_uuid=snap.client_uuid,
-                email=snap.email,
+            updated_remotes = await xui.renew_user(
+                email=primary_snap.email,
+                targets=targets,
                 new_expiry_ms=new_expiry_ms,
                 new_total_bytes=new_total_bytes,
                 reset_traffic=reset_traffic,
                 enable=True,
-                raw_client=raw_client,
             )
         except XUIClientError as exc:
             raise HTTPException(status_code=502, detail=str(exc)) from exc
 
-        snap.expiry_time_ms = updated_remote.expiry_time_ms
-        snap.total_bytes = updated_remote.total_bytes
-        snap.used_bytes = updated_remote.used_bytes
-        snap.up_bytes = updated_remote.up_bytes
-        snap.down_bytes = updated_remote.down_bytes
-        snap.enable = updated_remote.enable
-        snap.raw_client_json = json.dumps(updated_remote.raw_client, ensure_ascii=False)
-        snap.last_synced_at = now_dt
+        updated_by_key = {(r.inbound_id, r.client_uuid): r for r in updated_remotes}
+        for snap in all_snaps:
+            updated_remote = updated_by_key.get((snap.inbound_id, snap.client_uuid))
+            if updated_remote is None:
+                continue
+            snap.expiry_time_ms = updated_remote.expiry_time_ms
+            snap.total_bytes = updated_remote.total_bytes
+            if reset_traffic:
+                snap.used_bytes = 0
+                snap.up_bytes = 0
+                snap.down_bytes = 0
+            elif updated_remote.used_bytes > 0:
+                snap.used_bytes = updated_remote.used_bytes
+                snap.up_bytes = updated_remote.up_bytes
+                snap.down_bytes = updated_remote.down_bytes
+            snap.enable = updated_remote.enable
+            snap.raw_client_json = json.dumps(updated_remote.raw_client, ensure_ascii=False)
+            snap.last_synced_at = now_dt
 
-    inbounds_note = f" ({len(all_snaps)} اینباند)" if len(all_snaps) > 1 else ""
-    tx = Transaction(
-        client_uuid=primary_snap.client_uuid,
-        inbound_id=primary_snap.inbound_id,
-        email=primary_snap.email,
-        group_name=primary_snap.group_name,
-        plan_id=plan.id if plan else None,
-        plan_name=plan_name,
-        source="billing_panel",
-        event_type="renewal",
-        delta_days=float(days),
-        delta_gb=float(traffic_gb),
-        target_total_gb=float(traffic_gb),
-        amount=0.0 if payment_status == "free" else float(price),
-        currency=currency,
-        payment_status=payment_status,
-        review_status="confirmed",
-        note=(payload.note or f"تمدید تک‌کلیکی توسط {user.username}") + inbounds_note,
-        created_at=now_dt,
-        approved_at=now_dt,
-    )
-    db.add(tx)
-    db.commit()
-    db.refresh(tx)
+        inbounds_note = f" ({len(all_snaps)} اینباند)" if len(all_snaps) > 1 else ""
+        tx = Transaction(
+            client_uuid=primary_snap.client_uuid,
+            inbound_id=primary_snap.inbound_id,
+            email=primary_snap.email,
+            group_name=primary_snap.group_name,
+            plan_id=plan.id if plan else None,
+            plan_name=plan_name,
+            source="billing_panel",
+            event_type="renewal",
+            delta_days=float(days),
+            delta_gb=float(traffic_gb),
+            target_total_gb=float(traffic_gb),
+            amount=0.0 if payment_status == "free" else float(price),
+            currency=currency,
+            payment_status=payment_status,
+            review_status="confirmed",
+            note=(payload.note or f"تمدید تک‌کلیکی توسط {user.username}") + inbounds_note,
+            created_at=now_dt,
+            approved_at=now_dt,
+        )
+        db.add(tx)
+        db.commit()
+        db.refresh(tx)
     return TransactionOut.model_validate(tx)

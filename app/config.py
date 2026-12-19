@@ -36,7 +36,7 @@ class Settings(BaseSettings):
     xui_username: str = ""
     xui_password: str = ""
     xui_verify_ssl: bool = False
-    xui_timeout_seconds: float = 15.0
+    xui_timeout_seconds: float = 30.0
     xui_mock_mode: bool = False
 
     # Auto-Sync

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import copy
 import json
 import time
@@ -83,6 +84,31 @@ class BaseXUIClient:
         raw_client: dict[str, Any] | None = None,
     ) -> RemoteClient:
         raise NotImplementedError
+
+    async def renew_user(
+        self,
+        *,
+        email: str,
+        targets: list[tuple[int, str, dict[str, Any]]],
+        new_expiry_ms: int,
+        new_total_bytes: int,
+        reset_traffic: bool = True,
+        enable: bool = True,
+    ) -> list[RemoteClient]:
+        results: list[RemoteClient] = []
+        for inbound_id, client_uuid, raw_client in targets:
+            updated = await self.renew_client(
+                inbound_id=inbound_id,
+                client_uuid=client_uuid,
+                email=email,
+                new_expiry_ms=new_expiry_ms,
+                new_total_bytes=new_total_bytes,
+                reset_traffic=reset_traffic,
+                enable=enable,
+                raw_client=raw_client,
+            )
+            results.append(updated)
+        return results
 
 
 class XUIClient(BaseXUIClient):
@@ -400,6 +426,152 @@ class XUIClient(BaseXUIClient):
                 )
         return results
 
+    @staticmethod
+    def _v3_record_matches(
+        record: dict[str, Any],
+        new_expiry_ms: int,
+        new_total_bytes: int,
+        enable: bool,
+    ) -> bool:
+        try:
+            got_exp = int(record.get("expiryTime", -1) or 0)
+            got_total = int(record.get("totalGB", -1) or 0)
+            got_enable = bool(record.get("enable", False))
+        except (TypeError, ValueError):
+            return False
+        # Allow tiny clock/rounding tolerance (5 seconds) on expiryTime if server normalizes
+        exp_ok = abs(got_exp - int(new_expiry_ms)) <= 5000
+        total_ok = got_total == int(new_total_bytes)
+        enable_ok = got_enable == bool(enable)
+        return exp_ok and total_ok and enable_ok
+
+    async def _v3_update_and_verify(
+        self,
+        email: str,
+        new_expiry_ms: int,
+        new_total_bytes: int,
+        reset_traffic: bool = True,
+        enable: bool = True,
+    ) -> dict[str, Any] | None:
+        """Update a client ONCE via 3x-ui v3.x unified client API and verify persistence.
+
+        Returns the verified client dict on success, or None if the server is legacy v2.x
+        (HTTP 404 on `/panel/api/clients/get/:email`). Raises XUIClientError if the server
+        fails to persist the update after retry.
+        """
+        from urllib.parse import quote
+
+        encoded_email = quote(email, safe="")
+        try:
+            get_resp = await self._request("GET", f"/panel/api/clients/get/{encoded_email}")
+            obj = get_resp.get("obj")
+            if not isinstance(obj, dict):
+                return None
+            v3_record = copy.deepcopy(obj)
+        except XUIClientError as exc:
+            if "HTTP 404" in str(exc):
+                return None
+            raise
+
+        # Reset traffic FIRST before update so 3x-ui's quota sweep cannot see
+        # (up + down >= totalGB) and immediately disable a renewed depleted client.
+        if reset_traffic:
+            try:
+                await self._request("POST", f"/panel/api/clients/resetTraffic/{encoded_email}")
+            except XUIClientError as exc:
+                if "HTTP 404" in str(exc):
+                    return None
+                raise
+
+        v3_record["expiryTime"] = int(new_expiry_ms)
+        v3_record["totalGB"] = int(new_total_bytes)
+        v3_record["enable"] = bool(enable)
+
+        last_err: Exception | None = None
+        for attempt in range(2):
+            try:
+                await self._request("POST", f"/panel/api/clients/update/{encoded_email}", json_body=v3_record)
+            except XUIClientError as exc:
+                if "HTTP 404" in str(exc):
+                    return None
+                last_err = exc
+                # Under peak PostgreSQL lock contention in 3x-ui, the write may have
+                # succeeded even if the HTTP response timed out — verify before failing.
+
+            # Verify-after-write: read back from 3x-ui to confirm changes actually persisted
+            try:
+                verify_resp = await self._request("GET", f"/panel/api/clients/get/{encoded_email}")
+                verified = verify_resp.get("obj")
+                if isinstance(verified, dict) and self._v3_record_matches(
+                    verified, new_expiry_ms, new_total_bytes, enable
+                ):
+                    return verified
+                # Refresh payload from latest server state before retry
+                if isinstance(verified, dict):
+                    v3_record = copy.deepcopy(verified)
+                    v3_record["expiryTime"] = int(new_expiry_ms)
+                    v3_record["totalGB"] = int(new_total_bytes)
+                    v3_record["enable"] = bool(enable)
+            except XUIClientError as verify_exc:
+                last_err = verify_exc
+
+            if attempt == 0:
+                await asyncio.sleep(0.6)
+
+        detail = f" ({last_err})" if last_err else ""
+        raise XUIClientError(
+            f"تغییرات کاربر {email} روی سرور 3x-ui تأیید نشد؛ لطفاً دوباره تلاش کنید.{detail}"
+        )
+
+    async def renew_user(
+        self,
+        *,
+        email: str,
+        targets: list[tuple[int, str, dict[str, Any]]],
+        new_expiry_ms: int,
+        new_total_bytes: int,
+        reset_traffic: bool = True,
+        enable: bool = True,
+    ) -> list[RemoteClient]:
+        verified = await self._v3_update_and_verify(
+            email=email,
+            new_expiry_ms=new_expiry_ms,
+            new_total_bytes=new_total_bytes,
+            reset_traffic=reset_traffic,
+            enable=enable,
+        )
+        if verified is not None:
+            up_val = 0 if reset_traffic else int(verified.get("up", 0) or 0)
+            down_val = 0 if reset_traffic else int(verified.get("down", 0) or 0)
+            return [
+                RemoteClient(
+                    client_uuid=client_uuid,
+                    inbound_id=inbound_id,
+                    inbound_remark=f"Inbound-{inbound_id}",
+                    email=email,
+                    expiry_time_ms=int(verified.get("expiryTime", new_expiry_ms) or 0),
+                    total_bytes=int(verified.get("totalGB", new_total_bytes) or 0),
+                    used_bytes=0 if reset_traffic else (up_val + down_val),
+                    up_bytes=up_val,
+                    down_bytes=down_val,
+                    enable=bool(verified.get("enable", enable)),
+                    comment=str(verified.get("comment") or ""),
+                    native_group=str(verified.get("group") or verified.get("groupName") or ""),
+                    raw_client=verified,
+                )
+                for inbound_id, client_uuid, _raw in targets
+            ]
+
+        # Legacy 3x-ui v2.x fallback: update each inbound individually
+        return await super().renew_user(
+            email=email,
+            targets=targets,
+            new_expiry_ms=new_expiry_ms,
+            new_total_bytes=new_total_bytes,
+            reset_traffic=reset_traffic,
+            enable=enable,
+        )
+
     async def renew_client(
         self,
         inbound_id: int,
@@ -415,46 +587,31 @@ class XUIClient(BaseXUIClient):
 
         encoded_email = quote(email, safe="")
 
-        # 1. Try modern MHSanaei/3x-ui v3.x API first (/panel/api/clients/update/:email)
-        v3_updated = False
-        v3_record: dict[str, Any] = {}
-        try:
-            get_resp = await self._request("GET", f"/panel/api/clients/get/{encoded_email}")
-            obj = get_resp.get("obj")
-            if isinstance(obj, dict):
-                v3_record = copy.deepcopy(obj)
-        except XUIClientError:
-            v3_record = {}
-
-        if v3_record:
-            # Preserve all existing fields (group, subId, limitIp, comment, inboundIds, etc.)
-            v3_record["expiryTime"] = int(new_expiry_ms)
-            v3_record["totalGB"] = int(new_total_bytes)
-            v3_record["enable"] = bool(enable)
-            try:
-                await self._request("POST", f"/panel/api/clients/update/{encoded_email}", json_body=v3_record)
-                if reset_traffic:
-                    await self._request("POST", f"/panel/api/clients/resetTraffic/{encoded_email}")
-                v3_updated = True
-            except XUIClientError as exc:
-                if "HTTP 404" not in str(exc):
-                    raise
-
-        if v3_updated:
+        # 1. Try modern MHSanaei/3x-ui v3.x API first
+        verified = await self._v3_update_and_verify(
+            email=email,
+            new_expiry_ms=new_expiry_ms,
+            new_total_bytes=new_total_bytes,
+            reset_traffic=reset_traffic,
+            enable=enable,
+        )
+        if verified is not None:
+            up_val = 0 if reset_traffic else int(verified.get("up", 0) or 0)
+            down_val = 0 if reset_traffic else int(verified.get("down", 0) or 0)
             return RemoteClient(
                 client_uuid=client_uuid,
                 inbound_id=inbound_id,
                 inbound_remark=f"Inbound-{inbound_id}",
                 email=email,
-                expiry_time_ms=int(new_expiry_ms),
-                total_bytes=int(new_total_bytes),
-                used_bytes=0 if reset_traffic else 0,
-                up_bytes=0,
-                down_bytes=0,
-                enable=bool(enable),
-                comment=str(v3_record.get("comment") or ""),
-                native_group=str(v3_record.get("group") or v3_record.get("groupName") or ""),
-                raw_client=v3_record,
+                expiry_time_ms=int(verified.get("expiryTime", new_expiry_ms) or 0),
+                total_bytes=int(verified.get("totalGB", new_total_bytes) or 0),
+                used_bytes=0 if reset_traffic else (up_val + down_val),
+                up_bytes=up_val,
+                down_bytes=down_val,
+                enable=bool(verified.get("enable", enable)),
+                comment=str(verified.get("comment") or ""),
+                native_group=str(verified.get("group") or verified.get("groupName") or ""),
+                raw_client=verified,
             )
 
         # 2. Fallback to legacy 3x-ui v2.x API (/panel/api/inbounds/updateClient/:clientId)

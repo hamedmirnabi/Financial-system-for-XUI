@@ -579,4 +579,93 @@ def test_create_client_qr_and_reseller_rbac(client: TestClient):
         mock_xui._clients = [c for c in mock_xui._clients if c.email != "Storyo_newbuyer"]
 
 
+@pytest.mark.asyncio
+async def test_no_false_pending_on_first_connect_and_traffic_glitch():
+    """Verify Auto-Sync does NOT create false pending_review transactions when:
+    1. A 'start after first connect' user (-30d) connects for the first time (now + 30d).
+    2. An unlimited-expiry user (0) is restricted to a finite expiry.
+    3. A user has a minor traffic glitch (< 50% quota used) or auto-reset enabled.
+    """
+    db = SessionLocal()
+    mock_xui = get_xui_client()
+    now_ms = int(time.time() * 1000)
+
+    extra = [
+        RemoteClient(
+            client_uuid="first-connect-uuid",
+            inbound_id=1,
+            inbound_remark="VLESS-443",
+            email="Storyo_firstconnect",
+            expiry_time_ms=-30 * MS_PER_DAY,  # Start after first connect
+            total_bytes=50 * BYTES_PER_GB,
+            used_bytes=0,
+            up_bytes=0,
+            down_bytes=0,
+            enable=True,
+            raw_client={"id": "first-connect-uuid", "email": "Storyo_firstconnect", "enable": True},
+        ),
+        RemoteClient(
+            client_uuid="unlimited-uuid",
+            inbound_id=1,
+            inbound_remark="VLESS-443",
+            email="Storyo_unlimited",
+            expiry_time_ms=0,
+            total_bytes=50 * BYTES_PER_GB,
+            used_bytes=5 * BYTES_PER_GB,  # only 10% used
+            up_bytes=1 * BYTES_PER_GB,
+            down_bytes=4 * BYTES_PER_GB,
+            enable=True,
+            raw_client={"id": "unlimited-uuid", "email": "Storyo_unlimited", "enable": True},
+        ),
+        RemoteClient(
+            client_uuid="autoreset-uuid",
+            inbound_id=1,
+            inbound_remark="VLESS-443",
+            email="Storyo_autoreset",
+            expiry_time_ms=now_ms + 20 * MS_PER_DAY,
+            total_bytes=50 * BYTES_PER_GB,
+            used_bytes=40 * BYTES_PER_GB,
+            up_bytes=5 * BYTES_PER_GB,
+            down_bytes=35 * BYTES_PER_GB,
+            enable=True,
+            raw_client={"id": "autoreset-uuid", "email": "Storyo_autoreset", "reset": 30, "enable": True},
+        ),
+    ]
+    mock_xui._clients.extend(extra)
+    try:
+        # Baseline sync
+        log1 = await run_sync_cycle(db, mock_xui)
+        assert log1.status == "baseline"
+
+        # Simulate all 3 non-renewal events simultaneously
+        for c in mock_xui._clients:
+            if c.email == "Storyo_firstconnect":
+                # User connected for the first time -> 3x-ui flips -30d to now + 30d
+                c.expiry_time_ms = now_ms + 30 * MS_PER_DAY
+            elif c.email == "Storyo_unlimited":
+                # Restricted from unlimited to 30d + transient stats glitch to 0
+                c.expiry_time_ms = now_ms + 30 * MS_PER_DAY
+                c.used_bytes = 0
+                c.up_bytes = 0
+                c.down_bytes = 0
+            elif c.email == "Storyo_autoreset":
+                # 3x-ui periodic auto-reset zeroed traffic
+                c.used_bytes = 0
+                c.up_bytes = 0
+                c.down_bytes = 0
+
+        log2 = await run_sync_cycle(db, mock_xui)
+        assert log2.status == "success"
+        assert log2.events_detected == 0
+        assert log2.pending_created == 0
+        assert db.query(Transaction).count() == 0
+    finally:
+        mock_xui._clients = [
+            c for c in mock_xui._clients
+            if c.email not in {"Storyo_firstconnect", "Storyo_unlimited", "Storyo_autoreset"}
+        ]
+        db.close()
+
+
+
 

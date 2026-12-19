@@ -26,7 +26,7 @@ from app.schemas import (
     TransactionOut,
     UpdatePaymentStatusRequest,
 )
-from app.services.sync_engine import MS_PER_DAY, _aggregate_expiry_ms, normalize_email
+from app.services.sync_engine import MS_PER_DAY, _aggregate_expiry_ms, get_sync_lock, normalize_email
 from app.services.xui_client import BYTES_PER_GB, XUIClientError, get_xui_client
 
 router = APIRouter(prefix="/api/transactions", tags=["transactions"])
@@ -282,75 +282,85 @@ async def change_transaction_plan(
     now_dt = datetime.now(timezone.utc)
     now_ms = int(time.time() * 1000)
 
-    if payload.apply_to_xui:
-        norm_email = normalize_email(tx.email)
-        all_snaps = [
-            s for s in db.query(ClientSnapshot).all() if normalize_email(s.email) == norm_email
-        ]
-        if all_snaps:
-            current_expiry_ms = _aggregate_expiry_ms([s.expiry_time_ms for s in all_snaps])
-            old_days = float(tx.delta_days or 0.0)
-            if new_days == 0:
-                new_expiry_ms = 0
-            elif current_expiry_ms > 0:
-                diff_days = float(new_days) - old_days
-                candidate_ms = current_expiry_ms + int(diff_days * MS_PER_DAY)
-                new_expiry_ms = candidate_ms if candidate_ms > now_ms else (now_ms + int(new_days * MS_PER_DAY))
-            else:
-                new_expiry_ms = now_ms + int(new_days * MS_PER_DAY)
+    async with get_sync_lock():
+        if payload.apply_to_xui:
+            norm_email = normalize_email(tx.email)
+            all_snaps = [
+                s for s in db.query(ClientSnapshot).all() if normalize_email(s.email) == norm_email
+            ]
+            if all_snaps:
+                current_expiry_ms = _aggregate_expiry_ms([s.expiry_time_ms for s in all_snaps])
+                old_days = float(tx.delta_days or 0.0)
+                if new_days == 0:
+                    new_expiry_ms = 0
+                elif current_expiry_ms > 0:
+                    diff_days = float(new_days) - old_days
+                    candidate_ms = current_expiry_ms + int(diff_days * MS_PER_DAY)
+                    new_expiry_ms = candidate_ms if candidate_ms > now_ms else (now_ms + int(new_days * MS_PER_DAY))
+                else:
+                    new_expiry_ms = now_ms + int(new_days * MS_PER_DAY)
 
-            new_total_bytes = int(round(new_traffic_gb * BYTES_PER_GB)) if new_traffic_gb > 0 else 0
-            xui = get_xui_client()
+                new_total_bytes = int(round(new_traffic_gb * BYTES_PER_GB)) if new_traffic_gb > 0 else 0
+                xui = get_xui_client()
 
-            for snap in all_snaps:
-                raw_client = {}
+                targets: list[tuple[int, str, dict]] = []
+                for snap in all_snaps:
+                    try:
+                        raw_client = json.loads(snap.raw_client_json or "{}")
+                    except ValueError:
+                        raw_client = {}
+                    targets.append((snap.inbound_id, snap.client_uuid, raw_client))
+
                 try:
-                    raw_client = json.loads(snap.raw_client_json or "{}")
-                except ValueError:
-                    raw_client = {}
-                try:
-                    updated_remote = await xui.renew_client(
-                        inbound_id=snap.inbound_id,
-                        client_uuid=snap.client_uuid,
-                        email=snap.email,
+                    updated_remotes = await xui.renew_user(
+                        email=all_snaps[0].email,
+                        targets=targets,
                         new_expiry_ms=new_expiry_ms,
                         new_total_bytes=new_total_bytes,
                         reset_traffic=payload.reset_traffic,
                         enable=True,
-                        raw_client=raw_client,
                     )
                 except XUIClientError as exc:
                     raise HTTPException(status_code=502, detail=str(exc)) from exc
 
                 # Anti-duplicate guard: sync every local snapshot immediately
-                snap.expiry_time_ms = updated_remote.expiry_time_ms
-                snap.total_bytes = updated_remote.total_bytes
-                if payload.reset_traffic:
-                    snap.used_bytes = 0
-                    snap.up_bytes = 0
-                    snap.down_bytes = 0
-                snap.enable = updated_remote.enable
-                snap.raw_client_json = json.dumps(updated_remote.raw_client, ensure_ascii=False)
-                snap.last_synced_at = now_dt
+                updated_by_key = {(r.inbound_id, r.client_uuid): r for r in updated_remotes}
+                for snap in all_snaps:
+                    updated_remote = updated_by_key.get((snap.inbound_id, snap.client_uuid))
+                    if updated_remote is None:
+                        continue
+                    snap.expiry_time_ms = updated_remote.expiry_time_ms
+                    snap.total_bytes = updated_remote.total_bytes
+                    if payload.reset_traffic:
+                        snap.used_bytes = 0
+                        snap.up_bytes = 0
+                        snap.down_bytes = 0
+                    elif updated_remote.used_bytes > 0:
+                        snap.used_bytes = updated_remote.used_bytes
+                        snap.up_bytes = updated_remote.up_bytes
+                        snap.down_bytes = updated_remote.down_bytes
+                    snap.enable = updated_remote.enable
+                    snap.raw_client_json = json.dumps(updated_remote.raw_client, ensure_ascii=False)
+                    snap.last_synced_at = now_dt
 
-    old_plan_name = tx.plan_name
-    tx.plan_id = plan.id if plan else None
-    tx.plan_name = new_plan_name
-    tx.delta_days = float(new_days)
-    tx.delta_gb = float(new_traffic_gb)
-    tx.target_total_gb = float(new_traffic_gb)
-    tx.amount = 0.0 if final_payment_status == "free" else float(new_price)
-    tx.currency = new_currency
-    tx.payment_status = final_payment_status
-    tx.review_status = "confirmed"
-    tx.approved_at = now_dt
-    if payload.note is not None and payload.note.strip():
-        tx.note = payload.note.strip()
-    else:
-        tx.note = f"تغییر پلن از «{old_plan_name}» به «{new_plan_name}»"
+        old_plan_name = tx.plan_name
+        tx.plan_id = plan.id if plan else None
+        tx.plan_name = new_plan_name
+        tx.delta_days = float(new_days)
+        tx.delta_gb = float(new_traffic_gb)
+        tx.target_total_gb = float(new_traffic_gb)
+        tx.amount = 0.0 if final_payment_status == "free" else float(new_price)
+        tx.currency = new_currency
+        tx.payment_status = final_payment_status
+        tx.review_status = "confirmed"
+        tx.approved_at = now_dt
+        if payload.note is not None and payload.note.strip():
+            tx.note = payload.note.strip()
+        else:
+            tx.note = f"تغییر پلن از «{old_plan_name}» به «{new_plan_name}»"
 
-    db.commit()
-    db.refresh(tx)
+        db.commit()
+        db.refresh(tx)
     return TransactionOut.model_validate(tx)
 
 

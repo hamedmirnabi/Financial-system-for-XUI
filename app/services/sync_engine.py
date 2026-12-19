@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import time
 from collections import defaultdict
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
+from weakref import WeakKeyDictionary
 from sqlalchemy.orm import Session
 
 from app.config import get_settings
@@ -15,6 +17,23 @@ MS_PER_DAY = 86_400_000
 MIN_EXPIRY_INCREASE_MS = 12 * 3600 * 1000  # 12 hours threshold to ignore minor edits
 MIN_TRAFFIC_RESET_BYTES = 100 * 1024 * 1024  # 100 MB
 MIN_TOPUP_BYTES = 512 * 1024 * 1024  # 0.5 GB
+RECENT_BILLING_GUARD_SECONDS = 90
+
+_loop_locks: WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Lock] = WeakKeyDictionary()
+
+
+def get_sync_lock() -> asyncio.Lock:
+    """Return an asyncio.Lock bound to the currently running event loop.
+
+    Serializes Auto-Sync cycles with panel-initiated renew/create/change-plan
+    operations so background sync never races with an in-flight 3x-ui write.
+    """
+    loop = asyncio.get_running_loop()
+    lock = _loop_locks.get(loop)
+    if lock is None:
+        lock = asyncio.Lock()
+        _loop_locks[loop] = lock
+    return lock
 
 
 def normalize_email(email: str) -> str:
@@ -55,11 +74,22 @@ def _compute_renewal_delta_days(old_expiry_ms: int, new_expiry_ms: int, now_ms: 
     if new_expiry_ms < 0:
         if old_expiry_ms < 0 and abs(new_expiry_ms) > abs(old_expiry_ms):
             return round((abs(new_expiry_ms) - abs(old_expiry_ms)) / MS_PER_DAY, 2)
-        if old_expiry_ms >= 0:
+        if old_expiry_ms > 0:
             return round(abs(new_expiry_ms) / MS_PER_DAY, 2)
         return 0.0
     if new_expiry_ms > 0:
-        base_ms = max(old_expiry_ms, now_ms) if old_expiry_ms > 0 else now_ms
+        if old_expiry_ms < 0:
+            # 3x-ui converts negative "start after first connect" (-D) into (now + D)
+            # automatically when the user connects for the first time. That is NOT a renewal
+            # unless the new expiry significantly exceeds (now + D).
+            expected_activation_ms = now_ms + abs(old_expiry_ms)
+            if new_expiry_ms - expected_activation_ms >= MIN_EXPIRY_INCREASE_MS:
+                return round((new_expiry_ms - expected_activation_ms) / MS_PER_DAY, 2)
+            return 0.0
+        if old_expiry_ms == 0:
+            # Changing from unlimited (0) to a finite expiry is a restriction, not a renewal.
+            return 0.0
+        base_ms = max(old_expiry_ms, now_ms)
         if new_expiry_ms - base_ms >= MIN_EXPIRY_INCREASE_MS:
             return round((new_expiry_ms - base_ms) / MS_PER_DAY, 2)
     return 0.0
@@ -196,6 +226,16 @@ def _upsert_snapshot(
     return existing
 
 
+def _has_auto_reset(remote_group: list[RemoteClient]) -> bool:
+    for r in remote_group:
+        try:
+            if int((r.raw_client or {}).get("reset", 0) or 0) > 0:
+                return True
+        except (TypeError, ValueError):
+            pass
+    return False
+
+
 async def run_sync_cycle(db: Session, xui_client: BaseXUIClient) -> SyncLog:
     """Execute one full Auto-Sync cycle against 3x-ui.
 
@@ -204,6 +244,11 @@ async def run_sync_cycle(db: Session, xui_client: BaseXUIClient) -> SyncLog:
     create exactly ONE transaction, while every `(inbound_id, client_uuid)`
     snapshot is still persisted for 1-click renewal across all inbounds.
     """
+    async with get_sync_lock():
+        return await _run_sync_cycle_locked(db, xui_client)
+
+
+async def _run_sync_cycle_locked(db: Session, xui_client: BaseXUIClient) -> SyncLog:
     settings = get_settings()
     started_at = datetime.now(timezone.utc)
     log = SyncLog(started_at=started_at, status="running")
@@ -219,6 +264,18 @@ async def run_sync_cycle(db: Session, xui_client: BaseXUIClient) -> SyncLog:
         plans = db.query(Plan).all()
         snapshots = db.query(ClientSnapshot).all()
         is_baseline = len(snapshots) == 0
+
+        # Build set of emails that had a billing_panel transaction within the last 90 seconds
+        recent_cutoff = now_dt - timedelta(seconds=RECENT_BILLING_GUARD_SECONDS)
+        recent_panel_emails: set[str] = {
+            normalize_email(row[0])
+            for row in db.query(Transaction.email)
+            .filter(
+                Transaction.source == "billing_panel",
+                Transaction.created_at >= recent_cutoff,
+            )
+            .all()
+        }
 
         snap_map: dict[tuple[int, str], ClientSnapshot] = {
             (s.inbound_id, s.client_uuid): s for s in snapshots
@@ -239,7 +296,7 @@ async def run_sync_cycle(db: Session, xui_client: BaseXUIClient) -> SyncLog:
             native_grp = next((r.native_group for r in remote_group if r.native_group), "")
             group_match = _resolve_client_group(db, primary.email, native_grp, rules)
 
-            if not is_baseline:
+            if not is_baseline and norm_email not in recent_panel_emails:
                 old_group = old_by_email.get(norm_email)
                 new_expiry_ms = _aggregate_expiry_ms([r.expiry_time_ms for r in remote_group])
                 new_total_bytes = max((r.total_bytes for r in remote_group), default=0)
@@ -260,9 +317,19 @@ async def run_sync_cycle(db: Session, xui_client: BaseXUIClient) -> SyncLog:
                     old_used_bytes = max((s.used_bytes for s in old_group), default=0)
 
                     exp_delta = _compute_renewal_delta_days(old_expiry_ms, new_expiry_ms, now_ms)
+
+                    # Only flag a standalone traffic_reset when:
+                    # - client does NOT have automatic periodic reset enabled in 3x-ui
+                    # - inbound count did not shrink (removing an inbound drops max used_bytes)
+                    # - client had a finite quota and had used >= 50% (and >= 100 MB)
+                    # - traffic dropped to near-zero (<= 5% or <= 10 MB)
+                    inbounds_shrank = len(remote_group) < len(old_group)
                     traffic_reset = (
-                        old_used_bytes >= MIN_TRAFFIC_RESET_BYTES
-                        and new_used_bytes < old_used_bytes * 0.25
+                        not _has_auto_reset(remote_group)
+                        and not inbounds_shrank
+                        and old_total_bytes > 0
+                        and old_used_bytes >= max(MIN_TRAFFIC_RESET_BYTES, int(old_total_bytes * 0.5))
+                        and new_used_bytes <= max(10 * 1024 * 1024, int(old_used_bytes * 0.05))
                     )
                     bytes_added = new_total_bytes - old_total_bytes
                     quota_increased = bytes_added >= MIN_TOPUP_BYTES
