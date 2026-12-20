@@ -236,6 +236,47 @@ def get_dashboard_summary(
 
     expiring_clients.sort(key=lambda x: x["days_remaining"])
 
+    # Phase 1 Analytics: Expenses, Net Profit, Cost/GB, Top-Selling Plans & Retention Rate
+    this_month_expenses = 0.0
+    if is_super_admin(user):
+        from app.models import Expense
+
+        for exp in db.query(Expense).all():
+            inc = _ensure_utc(exp.incurred_at)
+            if exp.billing_cycle == "monthly":
+                this_month_expenses += float(exp.amount or 0.0)
+            elif inc >= month_start:
+                this_month_expenses += float(exp.amount or 0.0)
+
+    this_month_gb_sold = 0.0
+    plan_stats: dict[str, dict[str, float | int]] = {}
+    user_tx_counts: dict[str, int] = defaultdict(int)
+    user_renew_set: set[str] = set()
+
+    for tx in confirmed_txs:
+        tx_dt = _ensure_utc(tx.created_at)
+        email_key = normalize_email(tx.email)
+        user_tx_counts[email_key] += 1
+        if tx.event_type == "renewal":
+            user_renew_set.add(email_key)
+        if tx.payment_status == "paid":
+            if tx_dt >= month_start:
+                gb = float(tx.target_total_gb or tx.delta_gb or 0.0)
+                if gb > 0:
+                    this_month_gb_sold += gb
+            pname = (tx.plan_name or "سایر").strip()
+            if pname not in plan_stats:
+                plan_stats[pname] = {"plan_name": pname, "count": 0, "revenue": 0.0}
+            plan_stats[pname]["count"] += 1
+            plan_stats[pname]["revenue"] = round(float(plan_stats[pname]["revenue"]) + float(tx.amount or 0.0), 2)
+
+    top_plans = sorted(plan_stats.values(), key=lambda x: (x["revenue"], x["count"]), reverse=True)[:8]
+    unique_buyers = len(user_tx_counts)
+    retained_buyers = sum(1 for e, cnt in user_tx_counts.items() if cnt >= 2 or e in user_renew_set)
+    retention_rate_pct = round((retained_buyers / unique_buyers) * 100.0, 1) if unique_buyers > 0 else 0.0
+    net_profit_month = round(this_month_revenue - this_month_expenses, 2)
+    cost_per_gb_sold = round(this_month_expenses / this_month_gb_sold, 2) if this_month_gb_sold > 0 else 0.0
+
     growth_pct = 0.0
     if prev_month_revenue > 0:
         growth_pct = round(((this_month_revenue - prev_month_revenue) / prev_month_revenue) * 100, 1)
@@ -258,6 +299,13 @@ def get_dashboard_summary(
             "total_clients": len(snaps_by_email),
             "expiring_soon_count": len(expiring_clients),
             "estimated_renewal_revenue": round(estimated_renewal_revenue, 2),
+            "this_month_expenses": round(this_month_expenses, 2),
+            "net_profit_month": net_profit_month,
+            "this_month_gb_sold": round(this_month_gb_sold, 2),
+            "cost_per_gb_sold": cost_per_gb_sold,
+            "retention_rate_pct": retention_rate_pct,
+            "retained_buyers": retained_buyers,
+            "unique_buyers": unique_buyers,
         },
         "daily_series": [
             {"date": d, "revenue": round(daily_map[d], 2), "count": daily_count[d]} for d in daily_keys
@@ -268,6 +316,7 @@ def get_dashboard_summary(
         "monthly_series": [
             {"month": m, "revenue": round(monthly_map[m], 2), "count": monthly_count[m]} for m in month_keys
         ],
+        "top_plans": top_plans,
         "groups_breakdown": groups_breakdown,
         "expiring_clients": expiring_clients[:50],
         "last_sync": {

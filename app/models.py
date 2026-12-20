@@ -35,6 +35,9 @@ class AdminUser(Base):
     can_change_plan: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     can_delete_transactions: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    wallet_enabled: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    wallet_balance: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
+    credit_limit: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
 
 
@@ -79,6 +82,7 @@ class ClientSnapshot(Base):
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    node_id: Mapped[int] = mapped_column(Integer, default=1, nullable=False, index=True)
     client_uuid: Mapped[str] = mapped_column(String(128), nullable=False, index=True)
     inbound_id: Mapped[int] = mapped_column(Integer, nullable=False, index=True)
     inbound_remark: Mapped[str] = mapped_column(String(128), default="", nullable=False)
@@ -93,6 +97,10 @@ class ClientSnapshot(Base):
     enable: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     comment: Mapped[str] = mapped_column(Text, default="", nullable=False)
     raw_client_json: Mapped[str] = mapped_column(Text, default="{}", nullable=False)
+    portal_token: Mapped[str] = mapped_column(String(64), default="", nullable=False, index=True)
+    tg_chat_id: Mapped[str] = mapped_column(String(64), default="", nullable=False)
+    last_low_traffic_alert_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_expiry_alert_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     first_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
     last_synced_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
 
@@ -101,6 +109,7 @@ class Transaction(Base):
     __tablename__ = "transactions"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    node_id: Mapped[int] = mapped_column(Integer, default=1, nullable=False, index=True)
     client_uuid: Mapped[str] = mapped_column(String(128), nullable=False, index=True)
     inbound_id: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     email: Mapped[str] = mapped_column(String(192), nullable=False, index=True)
@@ -125,6 +134,9 @@ class Transaction(Base):
     review_status: Mapped[str] = mapped_column(String(24), default="confirmed", nullable=False, index=True)
 
     note: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    discount_code: Mapped[str] = mapped_column(String(64), default="", nullable=False)
+    discount_amount: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
+    due_date: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     auto_disable_if_unpaid: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     auto_disable_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True, index=True)
     auto_disabled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
@@ -141,6 +153,117 @@ class Settlement(Base):
     currency: Mapped[str] = mapped_column(String(24), default="تومان", nullable=False)
     note: Mapped[str] = mapped_column(Text, default="", nullable=False)
     settled_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False, index=True)
+
+
+class Expense(Base):
+    __tablename__ = "expenses"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    title: Mapped[str] = mapped_column(String(128), nullable=False)
+    # category: server | iran_relay | domain | ads | other
+    category: Mapped[str] = mapped_column(String(32), default="server", nullable=False, index=True)
+    amount: Mapped[float] = mapped_column(Float, nullable=False)
+    currency: Mapped[str] = mapped_column(String(24), default="تومان", nullable=False)
+    # billing_cycle: monthly | one_time
+    billing_cycle: Mapped[str] = mapped_column(String(24), default="monthly", nullable=False)
+    incurred_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False, index=True)
+    note: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+
+class WalletTransaction(Base):
+    __tablename__ = "wallet_transactions"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("admin_users.id", ondelete="CASCADE"), nullable=False, index=True)
+    amount: Mapped[float] = mapped_column(Float, nullable=False)  # + topup, - charge
+    balance_after: Mapped[float] = mapped_column(Float, nullable=False)
+    # tx_type: topup | charge | refund | adjustment
+    tx_type: Mapped[str] = mapped_column(String(24), default="topup", nullable=False, index=True)
+    related_transaction_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    note: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    created_by: Mapped[str] = mapped_column(String(64), default="admin", nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False, index=True)
+
+
+class DiscountCode(Base):
+    __tablename__ = "discount_codes"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    code: Mapped[str] = mapped_column(String(64), unique=True, nullable=False, index=True)
+    # discount_type: percent | fixed
+    discount_type: Mapped[str] = mapped_column(String(16), default="percent", nullable=False)
+    value: Mapped[float] = mapped_column(Float, nullable=False)
+    max_uses: Mapped[int] = mapped_column(Integer, default=0, nullable=False)  # 0 = unlimited
+    used_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    group_name: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+
+class ReferralRecord(Base):
+    __tablename__ = "referrals"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    referrer_email: Mapped[str] = mapped_column(String(192), nullable=False, index=True)
+    referee_email: Mapped[str] = mapped_column(String(192), nullable=False, index=True)
+    reward_days: Mapped[int] = mapped_column(Integer, default=3, nullable=False)
+    reward_gb: Mapped[float] = mapped_column(Float, default=2.0, nullable=False)
+    applied: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    note: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False, index=True)
+
+
+class AuditLog(Base):
+    __tablename__ = "audit_logs"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    actor_username: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    actor_role: Mapped[str] = mapped_column(String(24), default="admin", nullable=False)
+    action: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    target_type: Mapped[str] = mapped_column(String(32), default="", nullable=False)
+    target_id: Mapped[str] = mapped_column(String(128), default="", nullable=False)
+    summary: Mapped[str] = mapped_column(Text, nullable=False)
+    details_json: Mapped[str] = mapped_column(Text, default="{}", nullable=False)
+    ip_address: Mapped[str] = mapped_column(String(64), default="", nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False, index=True)
+
+
+class ClientUsageDaily(Base):
+    __tablename__ = "client_usage_daily"
+    __table_args__ = (
+        UniqueConstraint("email", "date_str", name="uq_usage_email_date"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    email: Mapped[str] = mapped_column(String(192), nullable=False, index=True)
+    date_str: Mapped[str] = mapped_column(String(16), nullable=False, index=True)  # YYYY-MM-DD
+    used_bytes_delta: Mapped[int] = mapped_column(BigInteger, default=0, nullable=False)
+    distinct_ips_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    ips_json: Mapped[str] = mapped_column(Text, default="[]", nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+
+class XuiNode(Base):
+    __tablename__ = "xui_nodes"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    name: Mapped[str] = mapped_column(String(64), unique=True, nullable=False)
+    base_url: Mapped[str] = mapped_column(String(255), nullable=False)
+    sub_base_url: Mapped[str] = mapped_column(String(255), default="", nullable=False)
+    username: Mapped[str] = mapped_column(String(128), default="", nullable=False)
+    password: Mapped[str] = mapped_column(String(255), default="", nullable=False)
+    api_token: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    verify_ssl: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    is_default: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    last_cpu_percent: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
+    last_mem_percent: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
+    last_client_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    last_status: Mapped[str] = mapped_column(String(32), default="unknown", nullable=False)
+    last_checked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
 
 
 class SyncLog(Base):

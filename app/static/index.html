@@ -71,16 +71,22 @@
         <button class="nav-item" data-tab="transactions">
           <span class="nav-item-label"><i data-lucide="receipt-text"></i><span>تراکنش‌ها و تسویه</span></span>
         </button>
+        <button class="nav-item" data-tab="finance" data-admin-only="true">
+          <span class="nav-item-label"><i data-lucide="calculator"></i><span>هزینه‌ها، سود و تخفیف</span></span>
+        </button>
 
         <div class="sidebar-section-label" data-admin-only="true">مدیریت سیستم</div>
         <button class="nav-item" data-tab="plans" data-admin-only="true">
           <span class="nav-item-label"><i data-lucide="layers"></i><span>پلن‌ها و گروه‌ها</span></span>
         </button>
         <button class="nav-item" data-tab="users" data-admin-only="true">
-          <span class="nav-item-label"><i data-lucide="shield-check"></i><span>نمایندگان و دسترسی</span></span>
+          <span class="nav-item-label"><i data-lucide="wallet-cards"></i><span>نمایندگان و کیف پول</span></span>
+        </button>
+        <button class="nav-item" data-tab="monitoring" data-admin-only="true">
+          <span class="nav-item-label"><i data-lucide="shield-alert"></i><span>مانیتورینگ و لاگ عملیات</span></span>
         </button>
         <button class="nav-item" data-tab="settings" data-admin-only="true">
-          <span class="nav-item-label"><i data-lucide="sliders-horizontal"></i><span>تنظیمات</span></span>
+          <span class="nav-item-label"><i data-lucide="server-cog"></i><span>سرورها، بکاپ و تنظیمات</span></span>
         </button>
       </nav>
 
@@ -184,6 +190,20 @@
             </div>
             <div class="kpi-value num" id="kpi-clients-pending">—</div>
           </div>
+          <div class="kpi-card" data-admin-only="true">
+            <div class="kpi-label">
+              <span class="kpi-label-left"><i data-lucide="landmark" class="kpi-icon"></i>سود خالص این ماه</span>
+            </div>
+            <div class="kpi-value text-success num" id="kpi-net-profit">—</div>
+            <div class="kpi-sub" id="kpi-expenses-sub">—</div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-label">
+              <span class="kpi-label-left"><i data-lucide="repeat" class="kpi-icon"></i>نرخ تمدید (Retention)</span>
+            </div>
+            <div class="kpi-value text-info num" id="kpi-retention">—</div>
+            <div class="kpi-sub" id="kpi-retention-sub">—</div>
+          </div>
         </div>
 
         <!-- Executive Charts Row -->
@@ -209,6 +229,26 @@
             <div class="chart-box">
               <canvas id="group-chart"></canvas>
             </div>
+          </div>
+        </div>
+
+        <!-- Top-Selling Plans -->
+        <div class="card" style="margin-bottom:18px">
+          <div class="card-header">
+            <h3><i data-lucide="award"></i><span>پرفروش‌ترین پلن‌ها</span></h3>
+            <span class="muted">بر اساس مجموع درآمد و تعداد فروش تاییدشده</span>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>نام پلن</th>
+                  <th>تعداد فروش</th>
+                  <th>مجموع درآمد</th>
+                </tr>
+              </thead>
+              <tbody id="top-plans-body"></tbody>
+            </table>
           </div>
         </div>
 
@@ -479,6 +519,95 @@
         </div>
       </section>
 
+      <!-- TAB: Finance (Expenses, Net Profit, Discounts & Referrals) -->
+      <section id="tab-finance" class="tab-panel" data-admin-only="true">
+        <div class="kpi-grid" id="profit-kpi-strip">
+          <div class="kpi-card">
+            <div class="kpi-label"><span class="kpi-label-left"><i data-lucide="trending-up" class="kpi-icon"></i>درآمد ۳۰ روز اخیر</span></div>
+            <div class="kpi-value text-success num" id="fin-revenue">—</div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-label"><span class="kpi-label-left"><i data-lucide="receipt" class="kpi-icon"></i>هزینه‌های ۳۰ روز اخیر</span></div>
+            <div class="kpi-value text-warn num" id="fin-expenses">—</div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-label"><span class="kpi-label-left"><i data-lucide="landmark" class="kpi-icon"></i>سود خالص و حاشیه سود</span></div>
+            <div class="kpi-value text-info num" id="fin-net-profit">—</div>
+            <div class="kpi-sub" id="fin-margin-sub">—</div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h3><i data-lucide="server"></i><span>هزینه‌های سرور، دامنه و تبلیغات</span></h3>
+              <span class="muted" id="fin-cost-per-gb">—</span>
+            </div>
+            <button id="btn-new-expense" class="btn btn-primary btn-sm"><i data-lucide="plus"></i><span>ثبت هزینه جدید</span></button>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>عنوان</th>
+                  <th>دسته</th>
+                  <th>دوره</th>
+                  <th>مبلغ</th>
+                  <th>تاریخ</th>
+                  <th>توضیح</th>
+                  <th>عملیات</th>
+                </tr>
+              </thead>
+              <tbody id="expenses-table-body"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="grid-2 mt-16">
+          <div class="card">
+            <div class="card-header">
+              <h3><i data-lucide="ticket-percent"></i><span>کدهای تخفیف</span></h3>
+              <button id="btn-new-discount" class="btn btn-primary btn-sm"><i data-lucide="plus"></i><span>کد تخفیف جدید</span></button>
+            </div>
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>کد</th>
+                    <th>مقدار</th>
+                    <th>مصرف / سقف</th>
+                    <th>گروه</th>
+                    <th>وضعیت</th>
+                    <th>حذف</th>
+                  </tr>
+                </thead>
+                <tbody id="discounts-table-body"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <h3><i data-lucide="gift"></i><span>تاریخچه معرفی مشتریان (Referral)</span></h3>
+            </div>
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>معرف</th>
+                    <th>مشتری جدید</th>
+                    <th>پاداش</th>
+                    <th>وضعیت</th>
+                    <th>تاریخ</th>
+                  </tr>
+                </thead>
+                <tbody id="referrals-table-body"></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </section>
+
       <!-- TAB: Panel Users & Resellers (Admin Only) -->
       <section id="tab-users" class="tab-panel" data-admin-only="true">
         <div class="card">
@@ -505,10 +634,197 @@
             </table>
           </div>
         </div>
+
+        <div class="card mt-16">
+          <div class="card-header">
+            <div>
+              <h3><i data-lucide="wallet"></i><span>کیف پول و اعتبار نمایندگان (Prepaid / Credit)</span></h3>
+              <span class="muted">در صورت فعال بودن کیف پول، ساخت و تمدید اکانت به‌صورت خودکار از موجودی نماینده کسر می‌شود.</span>
+            </div>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>نماینده</th>
+                  <th>گروه</th>
+                  <th>وضعیت کیف پول</th>
+                  <th>موجودی فعلی</th>
+                  <th>سقف اعتبار (نسیه)</th>
+                  <th>عملیات</th>
+                </tr>
+              </thead>
+              <tbody id="wallets-table-body"></tbody>
+            </table>
+          </div>
+        </div>
       </section>
 
-      <!-- TAB: Settings & Sync (Admin Only) -->
+      <!-- TAB: Monitoring & Audit Log (Admin Only) -->
+      <section id="tab-monitoring" class="tab-panel" data-admin-only="true">
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h3><i data-lucide="shield-alert"></i><span>ردیابی اکانت‌های پرمصرف و مشکوک (Abuse Monitor)</span></h3>
+              <span class="muted" id="abuse-threshold-summary">—</span>
+            </div>
+            <button id="btn-refresh-abuse" class="btn btn-secondary btn-sm"><i data-lucide="refresh-cw"></i><span>بروزرسانی</span></button>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>کاربر</th>
+                  <th>گروه</th>
+                  <th>مصرف امروز</th>
+                  <th>تعداد IP</th>
+                  <th>دلیل هشدار</th>
+                  <th>وضعیت</th>
+                </tr>
+              </thead>
+              <tbody id="abuse-table-body"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="card mt-16">
+          <div class="card-header">
+            <h3><i data-lucide="history"></i><span>لاگ عملیات و تاریخچه تغییرات (Audit Log)</span></h3>
+            <div class="btn-row">
+              <input id="audit-search" type="text" placeholder="جستجو در کاربر، ایمیل یا شرح عملیات..." style="min-width:220px" />
+              <button id="btn-audit-search" class="btn btn-secondary btn-sm">جستجو</button>
+            </div>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>زمان</th>
+                  <th>عامل</th>
+                  <th>عملیات</th>
+                  <th>هدف</th>
+                  <th>شرح دقیق</th>
+                  <th>IP</th>
+                </tr>
+              </thead>
+              <tbody id="audit-logs-body"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB: Settings, Multi-Node & Backups (Admin Only) -->
       <section id="tab-settings" class="tab-panel" data-admin-only="true">
+        <!-- Multi-Node 3x-ui Servers -->
+        <div class="card" style="margin-bottom:16px">
+          <div class="card-header">
+            <div>
+              <h3><i data-lucide="server"></i><span>مدیریت چندسروری (Multi-Node 3x-ui)</span></h3>
+              <span class="muted">در صورت افزودن سرورهای بیشتر، هنگام ساخت کاربر می‌توانید کم‌بارترین سرور را خودکار انتخاب کنید.</span>
+            </div>
+            <button id="btn-new-node" class="btn btn-primary btn-sm"><i data-lucide="plus"></i><span>افزودن سرور جدید</span></button>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>نام سرور</th>
+                  <th>آدرس</th>
+                  <th>وضعیت</th>
+                  <th>کاربران</th>
+                  <th>CPU / RAM</th>
+                  <th>عملیات</th>
+                </tr>
+              </thead>
+              <tbody id="nodes-table-body"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <!-- Telegram Notifications & Auto Backup Settings -->
+        <div class="grid-2" style="margin-bottom:16px">
+          <div class="card">
+            <div class="card-header">
+              <h3><i data-lucide="bell-ring"></i><span>اعلان‌های تلگرام، پورتال و آستانه سوءاستفاده</span></h3>
+            </div>
+            <div class="form-body">
+              <div class="form-group">
+                <label for="cfg-tg-token">توکن ربات تلگرام (Bot Token)</label>
+                <input id="cfg-tg-token" type="text" dir="ltr" placeholder="123456:ABC-DEF..." />
+              </div>
+              <div class="form-row">
+                <div class="form-group">
+                  <label for="cfg-tg-admin-chat">Chat ID ادمین (اعلان‌ها)</label>
+                  <input id="cfg-tg-admin-chat" type="text" dir="ltr" placeholder="-1001234567890" />
+                </div>
+                <div class="form-group">
+                  <label for="cfg-tg-backup-chat">Chat ID کانال بکاپ (اختیاری)</label>
+                  <input id="cfg-tg-backup-chat" type="text" dir="ltr" placeholder="-1009876543210" />
+                </div>
+              </div>
+              <div class="form-group">
+                <label for="cfg-portal-base-url">دامنه پایه پورتال مشتری (اختیاری)</label>
+                <input id="cfg-portal-base-url" type="text" dir="ltr" placeholder="https://panel.yourdomain.com" />
+              </div>
+              <div class="form-row">
+                <div class="form-group">
+                  <label for="cfg-abuse-gb">آستانه هشدار مصرف روزانه (GB)</label>
+                  <input id="cfg-abuse-gb" type="number" min="1" value="15" />
+                </div>
+                <div class="form-group">
+                  <label for="cfg-abuse-ips">آستانه هشدار تعداد IP</label>
+                  <input id="cfg-abuse-ips" type="number" min="1" value="3" />
+                </div>
+              </div>
+              <div class="form-group">
+                <label class="checkbox-row">
+                  <input id="cfg-tg-alerts-enabled" type="checkbox" />
+                  <span>فعال بودن هشدار خودکار (حجم ≤۱۰٪، ۲۴ ساعت قبل انقضا، سررسید بدهی)</span>
+                </label>
+                <label class="checkbox-row" style="margin-top:6px">
+                  <input id="cfg-tg-welcome-enabled" type="checkbox" checked />
+                  <span>ارسال پیام خوش‌آمدگویی و لینک پورتال پس از ساخت اکانت</span>
+                </label>
+              </div>
+              <div class="btn-row">
+                <button id="btn-save-automation" class="btn btn-primary">ذخیره تنظیمات اعلان</button>
+                <button id="btn-test-tg" class="btn btn-secondary">تست ارسال تلگرام</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <h3><i data-lucide="database-backup"></i><span>پشتیبان‌گیری خودکار دیتابیس (Auto Backup)</span></h3>
+              <button id="btn-run-backup-now" class="btn btn-primary btn-sm"><i data-lucide="download-cloud"></i><span>بکاپ فوری</span></button>
+            </div>
+            <div class="form-body">
+              <div class="form-group">
+                <label class="checkbox-row">
+                  <input id="cfg-auto-backup-enabled" type="checkbox" />
+                  <span>فعال بودن بکاپ خودکار و ارسال به کانال تلگرام</span>
+                </label>
+              </div>
+              <div class="form-group">
+                <label for="cfg-auto-backup-hours">بازه بکاپ خودکار (ساعت)</label>
+                <input id="cfg-auto-backup-hours" type="number" min="1" max="720" value="24" />
+              </div>
+              <div class="table-wrap" style="margin-top:12px">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>فایل بکاپ</th>
+                      <th>حجم</th>
+                      <th>دانلود</th>
+                    </tr>
+                  </thead>
+                  <tbody id="backups-table-body"></tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        </div>
+
         <div class="grid-2">
           <div class="card">
             <div class="card-header">
@@ -598,6 +914,7 @@
     </div>
   </div>
 
-  <script src="/static/app.js?v=12"></script>
+  <script src="/static/app.js?v=13"></script>
+  <script src="/static/features.js?v=13"></script>
 </body>
 </html>

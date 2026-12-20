@@ -23,9 +23,11 @@ const TAB_TITLES = {
   clients: "کاربران و تمدید",
   pending: "نیاز به تأیید",
   transactions: "تراکنش‌ها و تسویه",
+  finance: "هزینه‌ها، سود و تخفیف",
   plans: "پلن‌ها و گروه‌ها",
-  users: "نمایندگان و دسترسی",
-  settings: "تنظیمات",
+  users: "نمایندگان و کیف پول",
+  monitoring: "مانیتورینگ و لاگ عملیات",
+  settings: "سرورها، بکاپ و تنظیمات",
 };
 
 function refreshIcons() {
@@ -319,6 +321,7 @@ async function loadDashboard() {
 
   renderRevenueChart();
   renderGroupChart();
+  window.renderDashboardExtensions?.(data);
 
   // Groups breakdown
   const gbBody = document.getElementById("groups-breakdown-body");
@@ -735,6 +738,16 @@ function renderQrModalContent(share) {
           </div>
         ` : ''}
       `}
+      ${share.portal_url ? `
+        <div class="form-group" style="width:100%;text-align:right;margin-top:10px;padding-top:10px;border-top:1px solid var(--border)">
+          <label>لینک پورتال هوشمند مشتری (حجم، آموزش اتصال و ریست لینک)</label>
+          <div class="input-with-btn">
+            <input type="text" dir="ltr" readonly value="${share.portal_url}" />
+            <button type="button" class="btn btn-primary btn-sm" onclick="copyText('${share.portal_url}')">کپی پورتال</button>
+            <a class="btn btn-secondary btn-sm" href="${share.portal_url}" target="_blank" rel="noopener">باز کردن ↗</a>
+          </div>
+        </div>
+      ` : ''}
     </div>
   `;
   showModal(`خروجی QR و لینک اشتراک — ${share.email}`, html, false);
@@ -829,6 +842,17 @@ async function openCreateClientModal() {
         </select>
       </div>
 
+      <div class="form-row">
+        <div class="form-group">
+          <label>کد تخفیف (اختیاری)</label>
+          <input id="cc-discount" type="text" dir="ltr" placeholder="مثلاً NOWRUZ20" />
+        </div>
+        <div class="form-group">
+          <label>نام کاربری معرف / Referral (اختیاری)</label>
+          <input id="cc-referrer" type="text" dir="ltr" placeholder="ایمیل کاربر معرف" />
+        </div>
+      </div>
+
       <div class="form-group">
         <label class="checkbox-row">
           <input id="cc-first-use" type="checkbox" checked />
@@ -900,6 +924,8 @@ async function openCreateClientModal() {
           payment_status: ccPayEl.value,
           auto_disable_if_unpaid: ccAutoDisEl.checked,
           auto_disable_days: 7,
+          discount_code: (document.getElementById("cc-discount")?.value || "").trim(),
+          referrer_email: (document.getElementById("cc-referrer")?.value || "").trim(),
         },
       });
       toast(`کاربر ${res.share.email} ساخته شد و فاکتور ثبت گردید.`);
@@ -1818,9 +1844,17 @@ document.querySelectorAll(".nav-item").forEach((btn) => {
     if (tab === "clients") await loadClients(true);
     if (tab === "pending") await loadPending();
     if (tab === "transactions") await loadTransactions();
+    if (tab === "finance") await window.loadFinanceTab?.();
     if (tab === "plans") await loadPlansAndGroups();
-    if (tab === "users") await loadPanelUsers();
-    if (tab === "settings") await loadSyncSettings();
+    if (tab === "users") {
+      await loadPanelUsers();
+      await window.loadWalletsTable?.();
+    }
+    if (tab === "monitoring") await window.loadMonitoringTab?.();
+    if (tab === "settings") {
+      await loadSyncSettings();
+      await window.loadSettingsExtensions?.();
+    }
   });
 });
 

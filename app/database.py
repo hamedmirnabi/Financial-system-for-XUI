@@ -53,10 +53,18 @@ def ensure_sqlite_migrations(db_engine) -> None:
             row[1]
             for row in conn.exec_driver_sql("PRAGMA table_info(client_snapshots)").fetchall()
         }
-        if snap_cols and "native_group" not in snap_cols:
-            conn.exec_driver_sql(
-                "ALTER TABLE client_snapshots ADD COLUMN native_group VARCHAR(64) NOT NULL DEFAULT ''"
-            )
+        if snap_cols:
+            snap_migrations = [
+                ("native_group", "ALTER TABLE client_snapshots ADD COLUMN native_group VARCHAR(64) NOT NULL DEFAULT ''"),
+                ("node_id", "ALTER TABLE client_snapshots ADD COLUMN node_id INTEGER NOT NULL DEFAULT 1"),
+                ("portal_token", "ALTER TABLE client_snapshots ADD COLUMN portal_token VARCHAR(64) NOT NULL DEFAULT ''"),
+                ("tg_chat_id", "ALTER TABLE client_snapshots ADD COLUMN tg_chat_id VARCHAR(64) NOT NULL DEFAULT ''"),
+                ("last_low_traffic_alert_at", "ALTER TABLE client_snapshots ADD COLUMN last_low_traffic_alert_at DATETIME"),
+                ("last_expiry_alert_at", "ALTER TABLE client_snapshots ADD COLUMN last_expiry_alert_at DATETIME"),
+            ]
+            for col_name, ddl in snap_migrations:
+                if col_name not in snap_cols:
+                    conn.exec_driver_sql(ddl)
 
         user_cols = {
             row[1]
@@ -71,6 +79,9 @@ def ensure_sqlite_migrations(db_engine) -> None:
                 ("can_change_plan", "ALTER TABLE admin_users ADD COLUMN can_change_plan BOOLEAN NOT NULL DEFAULT 1"),
                 ("can_delete_transactions", "ALTER TABLE admin_users ADD COLUMN can_delete_transactions BOOLEAN NOT NULL DEFAULT 1"),
                 ("allowed_inbound_ids", "ALTER TABLE admin_users ADD COLUMN allowed_inbound_ids TEXT NOT NULL DEFAULT '[]'"),
+                ("wallet_enabled", "ALTER TABLE admin_users ADD COLUMN wallet_enabled BOOLEAN NOT NULL DEFAULT 0"),
+                ("wallet_balance", "ALTER TABLE admin_users ADD COLUMN wallet_balance FLOAT NOT NULL DEFAULT 0.0"),
+                ("credit_limit", "ALTER TABLE admin_users ADD COLUMN credit_limit FLOAT NOT NULL DEFAULT 0.0"),
             ]
             for col_name, ddl in migrations:
                 if col_name not in user_cols:
@@ -82,6 +93,10 @@ def ensure_sqlite_migrations(db_engine) -> None:
         }
         if tx_cols:
             tx_migrations = [
+                ("node_id", "ALTER TABLE transactions ADD COLUMN node_id INTEGER NOT NULL DEFAULT 1"),
+                ("discount_code", "ALTER TABLE transactions ADD COLUMN discount_code VARCHAR(64) NOT NULL DEFAULT ''"),
+                ("discount_amount", "ALTER TABLE transactions ADD COLUMN discount_amount FLOAT NOT NULL DEFAULT 0.0"),
+                ("due_date", "ALTER TABLE transactions ADD COLUMN due_date DATETIME"),
                 ("auto_disable_if_unpaid", "ALTER TABLE transactions ADD COLUMN auto_disable_if_unpaid BOOLEAN NOT NULL DEFAULT 0"),
                 ("auto_disable_at", "ALTER TABLE transactions ADD COLUMN auto_disable_at DATETIME"),
                 ("auto_disabled_at", "ALTER TABLE transactions ADD COLUMN auto_disabled_at DATETIME"),

@@ -9,7 +9,7 @@ from weakref import WeakKeyDictionary
 from sqlalchemy.orm import Session
 
 from app.config import get_settings
-from app.models import ClientSnapshot, GroupRule, Plan, SyncLog, Transaction
+from app.models import ClientSnapshot, ClientUsageDaily, GroupRule, Plan, SyncLog, Transaction
 from app.services.group_matcher import GroupMatchResult, match_email_to_group
 from app.services.xui_client import BYTES_PER_GB, BaseXUIClient, RemoteClient
 
@@ -420,6 +420,47 @@ async def _run_sync_cycle_locked(db: Session, xui_client: BaseXUIClient) -> Sync
                                     created_at=now_dt,
                                 )
                             )
+
+            # Record daily usage delta for Abuse / Heavy-Usage monitoring
+            if not is_baseline and old_group:
+                prev_used = max(s.used_bytes for s in old_group)
+                curr_used = max(r.used_bytes for r in remote_group)
+                delta_bytes = max(curr_used - prev_used, 0)
+                if delta_bytes > 0:
+                    today_str = now_dt.strftime("%Y-%m-%d")
+                    usage_row = (
+                        db.query(ClientUsageDaily)
+                        .filter(
+                            ClientUsageDaily.email == primary_remote.email,
+                            ClientUsageDaily.date_str == today_str,
+                        )
+                        .first()
+                    )
+                    ips: list[str] = []
+                    try:
+                        ips = await xui_client.get_client_ips(primary_remote.email)
+                    except Exception:
+                        ips = []
+                    if usage_row is None:
+                        usage_row = ClientUsageDaily(
+                            email=primary_remote.email,
+                            date_str=today_str,
+                            used_bytes_delta=delta_bytes,
+                            distinct_ips_count=len(set(ips)),
+                            ips_json=json.dumps(sorted(set(ips)), ensure_ascii=False),
+                            updated_at=now_dt,
+                        )
+                        db.add(usage_row)
+                    else:
+                        usage_row.used_bytes_delta = int(usage_row.used_bytes_delta or 0) + delta_bytes
+                        try:
+                            existing_ips = set(json.loads(usage_row.ips_json or "[]"))
+                        except Exception:
+                            existing_ips = set()
+                        merged_ips = sorted(existing_ips | set(ips))
+                        usage_row.distinct_ips_count = len(merged_ips)
+                        usage_row.ips_json = json.dumps(merged_ips, ensure_ascii=False)
+                        usage_row.updated_at = now_dt
 
             # Persist/update every inbound snapshot for this user
             for remote in remote_group:

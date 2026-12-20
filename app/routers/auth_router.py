@@ -51,6 +51,9 @@ def _user_to_out(user: AdminUser) -> PanelUserOut:
         can_change_plan=user.can_change_plan,
         can_delete_transactions=user.can_delete_transactions,
         is_active=user.is_active,
+        wallet_enabled=bool(getattr(user, "wallet_enabled", False)),
+        wallet_balance=round(float(getattr(user, "wallet_balance", 0.0) or 0.0), 2),
+        credit_limit=round(float(getattr(user, "credit_limit", 0.0) or 0.0), 2),
         created_at=user.created_at,
     )
 
@@ -133,6 +136,9 @@ def create_panel_user(
         can_change_plan=True if payload.role == "admin" else payload.can_change_plan,
         can_delete_transactions=True if payload.role == "admin" else payload.can_delete_transactions,
         is_active=payload.is_active,
+        wallet_enabled=False if payload.role == "admin" else payload.wallet_enabled,
+        wallet_balance=0.0 if payload.role == "admin" else round(float(payload.wallet_balance), 2),
+        credit_limit=0.0 if payload.role == "admin" else round(float(payload.credit_limit), 2),
     )
     db.add(user)
     db.commit()

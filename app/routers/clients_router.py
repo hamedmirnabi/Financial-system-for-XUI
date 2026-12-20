@@ -5,13 +5,16 @@ import time
 from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from sqlalchemy.orm import Session
 
 from app.auth import get_current_admin, is_super_admin
 from app.config import get_settings
 from app.database import get_db
-from app.models import AdminUser, ClientSnapshot, GroupRule, Plan, RuntimeSetting, Transaction
+from app.models import AdminUser, ClientSnapshot, GroupRule, Plan, ReferralRecord, RuntimeSetting, Transaction
+from app.routers.finance_router import charge_reseller_wallet_if_enabled, validate_and_compute_discount
+from app.routers.nodes_router import build_client_for_node, select_least_loaded_node
+from app.routers.portal_router import build_portal_url, ensure_portal_token
 from app.schemas import (
     ClientOut,
     ClientShareOut,
@@ -20,6 +23,8 @@ from app.schemas import (
     RenewClientRequest,
     TransactionOut,
 )
+from app.services.audit_service import record_audit
+from app.services.notification_service import notify_client_welcome
 from app.services.sync_engine import (
     MS_PER_DAY,
     _aggregate_expiry_ms,
@@ -162,12 +167,13 @@ def list_clients(
 @router.post("")
 async def create_client_with_billing(
     payload: CreateClientRequest,
+    request: Request,
     user: AdminUser = Depends(get_current_admin),
     db: Session = Depends(get_db),
 ) -> dict:
     """Create a new client on 3x-ui (matching 3x-ui v3.x Add Client), attach to selected inbounds,
-    persist local snapshots atomically (Anti-Duplicate Guard), record a new_client Transaction,
-    and return the created transaction + subscription share info for immediate QR display."""
+    apply optional discount code / reseller wallet / referral reward, persist local snapshots atomically,
+    record a confirmed Transaction + AuditLog, and return share + smart portal link."""
     from app.routers.auth_router import parse_allowed_inbound_ids
 
     if not is_super_admin(user) and not user.can_create_clients:
@@ -200,7 +206,6 @@ async def create_client_with_billing(
         plan = db.query(Plan).filter(Plan.id == payload.plan_id).first()
         if not plan:
             raise HTTPException(status_code=404, detail="پلن انتخاب‌شده یافت نشد.")
-        # RBAC: Reseller may only use plans of their group or global plans
         if not is_super_admin(user) and plan.group_id is not None:
             grp_obj = db.query(GroupRule).filter(GroupRule.id == plan.group_id).first()
             if not grp_obj or grp_obj.name != target_group:
@@ -208,9 +213,31 @@ async def create_client_with_billing(
 
     days = payload.custom_days if payload.custom_days is not None else (plan.duration_days if plan else 0)
     traffic_gb = payload.custom_traffic_gb if payload.custom_traffic_gb is not None else (plan.traffic_gb if plan else 0.0)
-    price = payload.custom_price if payload.custom_price is not None else (plan.price if plan else 0.0)
+    base_price = float(payload.custom_price if payload.custom_price is not None else (plan.price if plan else 0.0))
     currency = plan.currency if plan else settings.default_currency
     plan_name = plan.name if plan else "ساخت کاربر جدید"
+
+    # Validate discount code before hitting 3x-ui
+    discount_obj, discount_amount = validate_and_compute_discount(
+        db,
+        code=payload.discount_code,
+        base_price=base_price,
+        group_name=target_group,
+    )
+    final_price = max(round(base_price - discount_amount, 2), 0.0)
+
+    # Pre-check reseller wallet balance before calling 3x-ui
+    payment_status = payload.payment_status
+    if not is_super_admin(user) and user.wallet_enabled and final_price > 0 and payment_status != "free":
+        available = float(user.wallet_balance or 0.0) + float(user.credit_limit or 0.0)
+        if final_price > available + 1e-6:
+            raise HTTPException(
+                status_code=402,
+                detail=(
+                    f"موجودی کیف پول شما کافی نیست. موجودی: {int(user.wallet_balance):,} "
+                    f"(سقف اعتبار: {int(user.credit_limit):,})، مبلغ لازم: {int(final_price):,}"
+                ),
+            )
 
     now_ms = int(time.time() * 1000)
     if days == 0:
@@ -222,7 +249,12 @@ async def create_client_with_billing(
 
     total_bytes = int(round(traffic_gb * BYTES_PER_GB)) if traffic_gb > 0 else 0
 
-    xui = get_xui_client()
+    # Multi-Node selection (backward-compatible with default single node)
+    selected_node_id = payload.node_id
+    if payload.auto_select_node and not selected_node_id:
+        selected_node_id = select_least_loaded_node(db).id
+    node_obj, xui = build_client_for_node(db, selected_node_id)
+
     async with get_sync_lock():
         try:
             created_rows, sub_id = await xui.create_client(
@@ -249,9 +281,9 @@ async def create_client_with_billing(
         rules = db.query(GroupRule).all()
         group_match = _resolve_client_group(db, email, target_group, rules)
 
-        # Anti-duplicate guard: persist snapshots immediately
         primary_uuid = payload.uuid.strip() or email
         primary_inbound = payload.inbound_ids[0]
+        saved_snaps: list[ClientSnapshot] = []
         for remote in created_rows:
             primary_uuid = remote.client_uuid
             primary_inbound = remote.inbound_id
@@ -263,15 +295,33 @@ async def create_client_with_billing(
                 )
                 .first()
             )
-            _upsert_snapshot(db, existing, remote, group_match, now_dt)
+            snap = _upsert_snapshot(db, existing, remote, group_match, now_dt)
+            snap.node_id = node_obj.id
+            if payload.tg_id.strip():
+                snap.tg_chat_id = payload.tg_id.strip()
+            saved_snaps.append(snap)
 
-        payment_status = payload.payment_status
         if group_match.is_free and payload.custom_price is None:
-            price = 0.0
+            final_price = 0.0
             payment_status = "free"
+
+        # Deduct from reseller wallet if enabled
+        wallet_tx = None
+        if not is_super_admin(user) and user.wallet_enabled and final_price > 0 and payment_status != "free":
+            wallet_tx = charge_reseller_wallet_if_enabled(
+                db,
+                user=user,
+                amount=final_price,
+                note=f"ساخت کاربر {email} ({plan_name})",
+            )
+            payment_status = "paid"
+
+        if discount_obj is not None:
+            discount_obj.used_count = int(discount_obj.used_count or 0) + 1
 
         enable_auto_disable = bool(payload.auto_disable_if_unpaid and payment_status == "unpaid")
         tx = Transaction(
+            node_id=node_obj.id,
             client_uuid=primary_uuid,
             inbound_id=primary_inbound,
             email=email,
@@ -283,23 +333,108 @@ async def create_client_with_billing(
             delta_days=float(days),
             delta_gb=float(traffic_gb),
             target_total_gb=float(traffic_gb),
-            amount=0.0 if payment_status == "free" else float(price),
+            amount=0.0 if payment_status == "free" else float(final_price),
             currency=currency,
             payment_status=payment_status,
             review_status="confirmed",
             note=payload.note or f"ساخت کاربر جدید توسط {user.username}",
+            discount_code=discount_obj.code if discount_obj else "",
+            discount_amount=discount_amount,
+            due_date=payload.due_date,
             auto_disable_if_unpaid=enable_auto_disable,
             auto_disable_at=(now_dt + timedelta(days=payload.auto_disable_days)) if enable_auto_disable else None,
             created_at=now_dt,
             approved_at=now_dt,
         )
         db.add(tx)
+        db.flush()
+        if wallet_tx is not None:
+            wallet_tx.related_transaction_id = tx.id
+
+        # Referral reward handling
+        ref_email = payload.referrer_email.strip()
+        if ref_email and normalize_email(ref_email) != normalize_email(email):
+            ref_snaps = [
+                s for s in db.query(ClientSnapshot).all()
+                if normalize_email(s.email) == normalize_email(ref_email)
+            ]
+            applied_ref = False
+            ref_note = ""
+            if ref_snaps and (payload.referral_reward_days > 0 or payload.referral_reward_gb > 0):
+                try:
+                    ref_primary = ref_snaps[0]
+                    _rnode, ref_xui = build_client_for_node(db, ref_primary.node_id)
+                    cur_exp = _aggregate_expiry_ms([s.expiry_time_ms for s in ref_snaps])
+                    cur_tot = max(s.total_bytes for s in ref_snaps)
+                    new_exp = cur_exp
+                    if payload.referral_reward_days > 0 and cur_exp != 0:
+                        if cur_exp > 0:
+                            new_exp = max(cur_exp, now_ms) + int(payload.referral_reward_days * MS_PER_DAY)
+                        else:
+                            new_exp = cur_exp - int(payload.referral_reward_days * MS_PER_DAY)
+                    new_tot = cur_tot + int(round(payload.referral_reward_gb * BYTES_PER_GB)) if (cur_tot > 0 and payload.referral_reward_gb > 0) else cur_tot
+                    ref_targets = [(s.inbound_id, s.client_uuid, json.loads(s.raw_client_json or "{}")) for s in ref_snaps]
+                    await ref_xui.renew_user(
+                        email=ref_primary.email,
+                        targets=ref_targets,
+                        new_expiry_ms=new_exp,
+                        new_total_bytes=new_tot,
+                        reset_traffic=False,
+                        enable=True,
+                    )
+                    for rs in ref_snaps:
+                        rs.expiry_time_ms = new_exp
+                        rs.total_bytes = new_tot
+                    applied_ref = True
+                    ref_note = f"اعمال خودکار +{payload.referral_reward_days} روز و +{payload.referral_reward_gb}GB"
+                except Exception as exc:
+                    ref_note = f"خطا در اعمال خودکار جایزه: {exc}"
+            else:
+                ref_note = "کاربر معرف در لیست همگام‌سازی یافت نشد"
+
+            db.add(
+                ReferralRecord(
+                    referrer_email=ref_email,
+                    referee_email=email,
+                    reward_days=payload.referral_reward_days,
+                    reward_gb=payload.referral_reward_gb,
+                    applied=applied_ref,
+                    note=ref_note,
+                )
+            )
+
+        record_audit(
+            db,
+            actor=user,
+            action="client_create",
+            target_type="client",
+            target_id=email,
+            summary=f"ساخت اکانت «{email}» ({plan_name}) در گروه {group_match.group_name} — مبلغ {int(tx.amount):,} {currency}",
+            details={"node_id": node_obj.id, "discount_code": tx.discount_code, "amount": tx.amount},
+            request=request,
+        )
         db.commit()
         db.refresh(tx)
 
+    portal_token = ensure_portal_token(db, saved_snaps)
+    portal_url = build_portal_url(db, portal_token, request)
     xui_sub_base = await xui.get_subscription_base_url()
     sub_base = _get_effective_sub_base(db, xui_sub_base)
     sub_url = f"{sub_base}{sub_id}" if (sub_base and sub_id) else ""
+
+    # Fire-and-forget welcome notification if Telegram configured
+    try:
+        await notify_client_welcome(
+            db,
+            email=email,
+            group_name=group_match.group_name,
+            plan_name=plan_name,
+            portal_url=portal_url,
+            sub_url=sub_url,
+            tg_chat_id=payload.tg_id,
+        )
+    except Exception:
+        pass
 
     return {
         "transaction": TransactionOut.model_validate(tx),
@@ -310,6 +445,8 @@ async def create_client_with_billing(
             sub_url=sub_url,
             sub_base_url=sub_base,
             has_sub_url=bool(sub_url),
+            portal_token=portal_token,
+            portal_url=portal_url,
         ),
     }
 
@@ -317,10 +454,11 @@ async def create_client_with_billing(
 @router.get("/{email}/share", response_model=ClientShareOut)
 async def get_client_share(
     email: str,
+    request: Request,
     user: AdminUser = Depends(get_current_admin),
     db: Session = Depends(get_db),
 ) -> ClientShareOut:
-    """Return subscription link & subId for QR code modal."""
+    """Return subscription link, subId, and smart Client Portal URL for QR code modal."""
     norm = normalize_email(email)
     all_snaps = [s for s in db.query(ClientSnapshot).all() if normalize_email(s.email) == norm]
     if not all_snaps:
@@ -330,7 +468,6 @@ async def get_client_share(
     if not is_super_admin(user) and primary.group_name != (user.allowed_group or "__NONE__"):
         raise HTTPException(status_code=403, detail="دسترسی به این کاربر برای گروه شما مجاز نیست.")
 
-    # Extract subId from local snapshot first, then fall back to live 3x-ui query
     sub_id = ""
     for s in all_snaps:
         try:
@@ -342,13 +479,15 @@ async def get_client_share(
         except ValueError:
             pass
 
-    xui = get_xui_client()
+    _node, xui = build_client_for_node(db, primary.node_id)
     if not sub_id:
         sub_id = await xui.get_client_sub_id(primary.email)
 
     xui_sub_base = await xui.get_subscription_base_url()
     sub_base = _get_effective_sub_base(db, xui_sub_base)
     sub_url = f"{sub_base}{sub_id}" if (sub_base and sub_id) else ""
+    portal_token = ensure_portal_token(db, all_snaps)
+    portal_url = build_portal_url(db, portal_token, request)
 
     return ClientShareOut(
         email=primary.email,
@@ -357,6 +496,8 @@ async def get_client_share(
         sub_url=sub_url,
         sub_base_url=sub_base,
         has_sub_url=bool(sub_url),
+        portal_token=portal_token,
+        portal_url=portal_url,
     )
 
 
@@ -364,13 +505,12 @@ async def get_client_share(
 async def renew_client(
     client_uuid: str,
     payload: RenewClientRequest,
+    request: Request,
     inbound_id: int | None = Query(default=None),
     user: AdminUser = Depends(get_current_admin),
     db: Session = Depends(get_db),
 ) -> TransactionOut:
-    """Billing-First 1-click renewal: updates ALL inbounds belonging to the user's email
-    in 3x-ui, updates all local snapshots atomically (preventing Auto-Sync duplicates),
-    and records ONE confirmed transaction."""
+    """Billing-First 1-click renewal with discount code, reseller wallet auto-charge, and AuditLog."""
     if not is_super_admin(user) and not user.can_renew_clients:
         raise HTTPException(status_code=403, detail="شما دسترسی تمدید کاربران را ندارید.")
 
@@ -382,7 +522,6 @@ async def renew_client(
     if not primary_snap:
         raise HTTPException(status_code=404, detail="کاربر در لیست همگام‌سازی‌شده یافت نشد.")
 
-    # RBAC: Reseller can ONLY renew clients belonging to their allowed_group
     if not is_super_admin(user) and primary_snap.group_name != (user.allowed_group or "__NONE__"):
         raise HTTPException(status_code=403, detail="شما فقط مجاز به تمدید کاربران گروه خود هستید.")
 
@@ -405,7 +544,7 @@ async def renew_client(
 
     days = payload.custom_days if payload.custom_days is not None else (plan.duration_days if plan else None)
     traffic_gb = payload.custom_traffic_gb if payload.custom_traffic_gb is not None else (plan.traffic_gb if plan else None)
-    price = payload.custom_price if payload.custom_price is not None else (plan.price if plan else 0.0)
+    base_price = float(payload.custom_price if payload.custom_price is not None else (plan.price if plan else 0.0))
     currency = plan.currency if plan else settings.default_currency
     plan_name = plan.name if plan else "تمدید سفارشی"
 
@@ -415,11 +554,30 @@ async def renew_client(
             detail="باید یک پلن انتخاب کنید یا مدت (روز) و حجم (GB) دلخواه را وارد نمایید.",
         )
 
+    discount_obj, discount_amount = validate_and_compute_discount(
+        db,
+        code=payload.discount_code,
+        base_price=base_price,
+        group_name=primary_snap.group_name,
+    )
+    final_price = max(round(base_price - discount_amount, 2), 0.0)
+
     group_rule = db.query(GroupRule).filter(GroupRule.name == primary_snap.group_name).first()
     payment_status = payload.payment_status
     if group_rule and group_rule.is_free and payload.custom_price is None:
-        price = 0.0
+        final_price = 0.0
         payment_status = "free"
+
+    if not is_super_admin(user) and user.wallet_enabled and final_price > 0 and payment_status != "free":
+        available = float(user.wallet_balance or 0.0) + float(user.credit_limit or 0.0)
+        if final_price > available + 1e-6:
+            raise HTTPException(
+                status_code=402,
+                detail=(
+                    f"موجودی کیف پول شما کافی نیست. موجودی: {int(user.wallet_balance):,} "
+                    f"(سقف اعتبار: {int(user.credit_limit):,})، مبلغ لازم: {int(final_price):,}"
+                ),
+            )
 
     current_expiry_ms = _aggregate_expiry_ms([s.expiry_time_ms for s in all_snaps])
     now_ms = int(time.time() * 1000)
@@ -434,7 +592,7 @@ async def renew_client(
     new_total_bytes = int(round(traffic_gb * BYTES_PER_GB)) if traffic_gb > 0 else 0
     reset_traffic = payload.reset_traffic
 
-    xui = get_xui_client()
+    _node, xui = build_client_for_node(db, primary_snap.node_id)
     now_dt = datetime.now(timezone.utc)
 
     targets: list[tuple[int, str, dict]] = []
@@ -477,9 +635,23 @@ async def renew_client(
             snap.raw_client_json = json.dumps(updated_remote.raw_client, ensure_ascii=False)
             snap.last_synced_at = now_dt
 
+        wallet_tx = None
+        if not is_super_admin(user) and user.wallet_enabled and final_price > 0 and payment_status != "free":
+            wallet_tx = charge_reseller_wallet_if_enabled(
+                db,
+                user=user,
+                amount=final_price,
+                note=f"تمدید کاربر {primary_snap.email} ({plan_name})",
+            )
+            payment_status = "paid"
+
+        if discount_obj is not None:
+            discount_obj.used_count = int(discount_obj.used_count or 0) + 1
+
         inbounds_note = f" ({len(all_snaps)} اینباند)" if len(all_snaps) > 1 else ""
         enable_auto_disable = bool(payload.auto_disable_if_unpaid and payment_status == "unpaid")
         tx = Transaction(
+            node_id=primary_snap.node_id,
             client_uuid=primary_snap.client_uuid,
             inbound_id=primary_snap.inbound_id,
             email=primary_snap.email,
@@ -491,17 +663,34 @@ async def renew_client(
             delta_days=float(days),
             delta_gb=float(traffic_gb),
             target_total_gb=float(traffic_gb),
-            amount=0.0 if payment_status == "free" else float(price),
+            amount=0.0 if payment_status == "free" else float(final_price),
             currency=currency,
             payment_status=payment_status,
             review_status="confirmed",
             note=(payload.note or f"تمدید تک‌کلیکی توسط {user.username}") + inbounds_note,
+            discount_code=discount_obj.code if discount_obj else "",
+            discount_amount=discount_amount,
+            due_date=payload.due_date,
             auto_disable_if_unpaid=enable_auto_disable,
             auto_disable_at=(now_dt + timedelta(days=payload.auto_disable_days)) if enable_auto_disable else None,
             created_at=now_dt,
             approved_at=now_dt,
         )
         db.add(tx)
+        db.flush()
+        if wallet_tx is not None:
+            wallet_tx.related_transaction_id = tx.id
+
+        record_audit(
+            db,
+            actor=user,
+            action="client_renew",
+            target_type="client",
+            target_id=primary_snap.email,
+            summary=f"تمدید اکانت «{primary_snap.email}» ({plan_name}، {days} روز / {traffic_gb}GB) — مبلغ {int(tx.amount):,} {currency}",
+            details={"days": days, "traffic_gb": traffic_gb, "discount_code": tx.discount_code, "amount": tx.amount},
+            request=request,
+        )
         db.commit()
         db.refresh(tx)
     return TransactionOut.model_validate(tx)

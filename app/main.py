@@ -12,9 +12,22 @@ from fastapi.staticfiles import StaticFiles
 
 from app.config import get_settings
 from app.database import Base, SessionLocal, engine, ensure_sqlite_migrations
-from app.routers import auth_router, clients_router, dashboard_router, settings_router, transactions_router
+from app.routers import (
+    auth_router,
+    clients_router,
+    dashboard_router,
+    finance_router,
+    monitoring_router,
+    nodes_router,
+    portal_router,
+    settings_router,
+    transactions_router,
+)
+from app.routers.nodes_router import ensure_default_node
 from app.routers.settings_router import get_runtime_sync_config
 from app.seed import seed_initial_data
+from app.services.backup_service import run_scheduled_backup_if_due
+from app.services.notification_service import run_alert_checks
 from app.services.sync_engine import run_sync_cycle
 from app.services.xui_client import get_xui_client
 
@@ -50,6 +63,15 @@ async def _background_sync_loop(stop_event: asyncio.Event) -> None:
                         log.events_detected,
                         log.pending_created,
                     )
+                # Phase 2 & 3 background jobs: Telegram alerts + scheduled SQLite backup
+                try:
+                    await run_alert_checks(db)
+                except Exception as alert_exc:
+                    logger.warning("Alert checks error: %s", alert_exc)
+                try:
+                    await run_scheduled_backup_if_due(db)
+                except Exception as bkp_exc:
+                    logger.warning("Scheduled backup error: %s", bkp_exc)
             finally:
                 db.close()
         except Exception as exc:
@@ -68,6 +90,7 @@ async def lifespan(_app: FastAPI):
     db = SessionLocal()
     try:
         seed_initial_data(db)
+        ensure_default_node(db)
     finally:
         db.close()
 
@@ -89,7 +112,7 @@ def create_app() -> FastAPI:
     app = FastAPI(
         title="xui-billing",
         description="سیستم مدیریت مالی، تمدید تک‌کلیکی و رصد خودکار MHSanaei/3x-ui",
-        version="1.0.0",
+        version="4.0.0",
         lifespan=lifespan,
     )
 
@@ -106,6 +129,10 @@ def create_app() -> FastAPI:
     app.include_router(clients_router.router)
     app.include_router(transactions_router.router)
     app.include_router(settings_router.router)
+    app.include_router(finance_router.router)
+    app.include_router(monitoring_router.router)
+    app.include_router(portal_router.router)
+    app.include_router(nodes_router.router)
 
     @app.get("/api/health")
     def health() -> dict:

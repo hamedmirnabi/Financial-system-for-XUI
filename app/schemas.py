@@ -36,6 +36,9 @@ class PanelUserCreate(BaseModel):
     can_change_plan: bool = True
     can_delete_transactions: bool = False
     is_active: bool = True
+    wallet_enabled: bool = False
+    wallet_balance: float = Field(default=0.0)
+    credit_limit: float = Field(default=0.0, ge=0)
 
 
 class PanelUserUpdate(BaseModel):
@@ -48,6 +51,8 @@ class PanelUserUpdate(BaseModel):
     can_change_plan: bool | None = None
     can_delete_transactions: bool | None = None
     is_active: bool | None = None
+    wallet_enabled: bool | None = None
+    credit_limit: float | None = Field(default=None, ge=0)
 
 
 class PanelUserOut(BaseModel):
@@ -63,6 +68,9 @@ class PanelUserOut(BaseModel):
     can_change_plan: bool
     can_delete_transactions: bool
     is_active: bool
+    wallet_enabled: bool = False
+    wallet_balance: float = 0.0
+    credit_limit: float = 0.0
     created_at: datetime
 
 
@@ -174,6 +182,8 @@ class RenewClientRequest(BaseModel):
     payment_status: Literal["paid", "unpaid", "free"] = "paid"
     auto_disable_if_unpaid: bool = False
     auto_disable_days: int = Field(default=7, ge=1, le=90)
+    discount_code: str = ""
+    due_date: datetime | None = None
     note: str = ""
 
 
@@ -182,6 +192,7 @@ class TransactionOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
     id: int
+    node_id: int = 1
     client_uuid: str
     inbound_id: int
     email: str
@@ -198,6 +209,9 @@ class TransactionOut(BaseModel):
     payment_status: str
     review_status: str
     note: str
+    discount_code: str = ""
+    discount_amount: float = 0.0
+    due_date: datetime | None = None
     auto_disable_if_unpaid: bool = False
     auto_disable_at: datetime | None = None
     auto_disabled_at: datetime | None = None
@@ -298,6 +312,8 @@ class InboundOut(BaseModel):
 class CreateClientRequest(BaseModel):
     email: str = Field(min_length=1, max_length=192)
     inbound_ids: list[int] = Field(min_length=1)
+    node_id: int | None = None  # None or 0 = default or auto least-load when auto_select_node=True
+    auto_select_node: bool = False
     plan_id: int | None = None
     custom_days: int | None = Field(default=None, ge=0, le=3650)
     custom_traffic_gb: float | None = Field(default=None, ge=0)
@@ -318,6 +334,11 @@ class CreateClientRequest(BaseModel):
     payment_status: Literal["paid", "unpaid", "free"] = "unpaid"
     auto_disable_if_unpaid: bool = False
     auto_disable_days: int = Field(default=7, ge=1, le=90)
+    discount_code: str = ""
+    referrer_email: str = ""
+    referral_reward_days: int = Field(default=3, ge=0, le=90)
+    referral_reward_gb: float = Field(default=2.0, ge=0, le=500)
+    due_date: datetime | None = None
     note: str = ""
 
 
@@ -328,9 +349,190 @@ class ClientShareOut(BaseModel):
     sub_url: str
     sub_base_url: str
     has_sub_url: bool
+    portal_token: str = ""
+    portal_url: str = ""
 
 
 class SyncSettingsUpdate(BaseModel):
     sync_enabled: bool | None = None
     sync_interval_seconds: int | None = Field(default=None, ge=30, le=3600)
     xui_sub_base_url: str | None = None
+
+
+# --- Phase 1: Expenses, Wallets, Discounts & Referrals ---
+class ExpenseCreate(BaseModel):
+    title: str = Field(min_length=1, max_length=128)
+    category: Literal["server", "iran_relay", "domain", "ads", "other"] = "server"
+    amount: float = Field(gt=0)
+    currency: str = "تومان"
+    billing_cycle: Literal["monthly", "one_time"] = "monthly"
+    incurred_at: datetime | None = None
+    note: str = ""
+
+
+class ExpenseUpdate(BaseModel):
+    title: str | None = Field(default=None, min_length=1, max_length=128)
+    category: Literal["server", "iran_relay", "domain", "ads", "other"] | None = None
+    amount: float | None = Field(default=None, gt=0)
+    currency: str | None = None
+    billing_cycle: Literal["monthly", "one_time"] | None = None
+    incurred_at: datetime | None = None
+    note: str | None = None
+
+
+class ExpenseOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    title: str
+    category: str
+    amount: float
+    currency: str
+    billing_cycle: str
+    incurred_at: datetime
+    note: str
+    created_at: datetime
+
+
+class WalletTopupRequest(BaseModel):
+    amount: float
+    tx_type: Literal["topup", "charge", "refund", "adjustment"] = "topup"
+    enable_wallet: bool | None = None
+    credit_limit: float | None = Field(default=None, ge=0)
+    note: str = ""
+
+
+class WalletTransactionOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    user_id: int
+    amount: float
+    balance_after: float
+    tx_type: str
+    related_transaction_id: int | None
+    note: str
+    created_by: str
+    created_at: datetime
+
+
+class DiscountCodeCreate(BaseModel):
+    code: str = Field(min_length=2, max_length=64)
+    discount_type: Literal["percent", "fixed"] = "percent"
+    value: float = Field(gt=0)
+    max_uses: int = Field(default=0, ge=0)
+    expires_at: datetime | None = None
+    group_name: str | None = None
+    is_active: bool = True
+
+
+class DiscountCodeUpdate(BaseModel):
+    code: str | None = Field(default=None, min_length=2, max_length=64)
+    discount_type: Literal["percent", "fixed"] | None = None
+    value: float | None = Field(default=None, gt=0)
+    max_uses: int | None = Field(default=None, ge=0)
+    expires_at: datetime | None = None
+    group_name: str | None = None
+    is_active: bool | None = None
+
+
+class DiscountCodeOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    code: str
+    discount_type: str
+    value: float
+    max_uses: int
+    used_count: int
+    expires_at: datetime | None
+    group_name: str | None
+    is_active: bool
+    created_at: datetime
+
+
+class ReferralOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    referrer_email: str
+    referee_email: str
+    reward_days: int
+    reward_gb: float
+    applied: bool
+    note: str
+    created_at: datetime
+
+
+# --- Phase 2: Audit Log & Monitoring ---
+class AuditLogOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    actor_username: str
+    actor_role: str
+    action: str
+    target_type: str
+    target_id: str
+    summary: str
+    details_json: str
+    ip_address: str
+    created_at: datetime
+
+
+class NotificationSettingsUpdate(BaseModel):
+    tg_bot_token: str | None = None
+    tg_admin_chat_id: str | None = None
+    tg_backup_chat_id: str | None = None
+    tg_alerts_enabled: bool | None = None
+    tg_welcome_enabled: bool | None = None
+    webhook_url: str | None = None
+    auto_backup_enabled: bool | None = None
+    auto_backup_interval_hours: int | None = Field(default=None, ge=1, le=720)
+    abuse_daily_gb_threshold: float | None = Field(default=None, ge=1, le=10000)
+    abuse_max_ips_threshold: int | None = Field(default=None, ge=1, le=100)
+    portal_base_url: str | None = None
+
+
+# --- Phase 4: Multi-Node 3x-ui ---
+class XuiNodeCreate(BaseModel):
+    name: str = Field(min_length=1, max_length=64)
+    base_url: str = Field(min_length=4, max_length=255)
+    sub_base_url: str = ""
+    username: str = ""
+    password: str = ""
+    api_token: str = ""
+    verify_ssl: bool = False
+    is_active: bool = True
+    is_default: bool = False
+
+
+class XuiNodeUpdate(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=64)
+    base_url: str | None = Field(default=None, min_length=4, max_length=255)
+    sub_base_url: str | None = None
+    username: str | None = None
+    password: str | None = None
+    api_token: str | None = None
+    verify_ssl: bool | None = None
+    is_active: bool | None = None
+    is_default: bool | None = None
+
+
+class XuiNodeOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    name: str
+    base_url: str
+    sub_base_url: str
+    username: str
+    verify_ssl: bool
+    is_active: bool
+    is_default: bool
+    last_cpu_percent: float
+    last_mem_percent: float
+    last_client_count: int
+    last_status: str
+    last_checked_at: datetime | None
+    created_at: datetime

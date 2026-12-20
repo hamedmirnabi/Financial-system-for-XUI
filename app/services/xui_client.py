@@ -119,6 +119,20 @@ class BaseXUIClient:
     ) -> None:
         raise NotImplementedError
 
+    async def get_client_ips(self, email: str) -> list[str]:
+        return []
+
+    async def get_server_status(self) -> dict[str, Any]:
+        return {"cpu_percent": 0.0, "mem_percent": 0.0}
+
+    async def revoke_client_uuid(
+        self,
+        *,
+        email: str,
+        targets: list[tuple[int, str, dict[str, Any]]],
+    ) -> dict[str, str]:
+        raise NotImplementedError
+
 
 class XUIClient(BaseXUIClient):
     """Async REST client for MHSanaei/3x-ui (v2.x & v3.x).
@@ -719,6 +733,72 @@ class XUIClient(BaseXUIClient):
             raw_client=base_client,
         )
 
+    async def get_client_ips(self, email: str) -> list[str]:
+        from urllib.parse import quote
+
+        encoded = quote(email, safe="")
+        try:
+            data = await self._request("POST", f"/panel/api/inbounds/clientIps/{encoded}")
+            obj = data.get("obj")
+            if isinstance(obj, list):
+                return [str(x).strip() for x in obj if str(x).strip()]
+            if isinstance(obj, str) and obj.strip() and obj.strip().lower() != "no ip record":
+                return [line.strip() for line in obj.splitlines() if line.strip()]
+        except Exception:
+            pass
+        return []
+
+    async def get_server_status(self) -> dict[str, Any]:
+        try:
+            data = await self._request("GET", "/panel/api/server/status")
+            obj = data.get("obj") or {}
+            cpu = float(obj.get("cpu") or 0.0)
+            mem_obj = obj.get("mem") or {}
+            mem_tot = float(mem_obj.get("total") or 0.0)
+            mem_cur = float(mem_obj.get("current") or 0.0)
+            mem_pct = round((mem_cur / mem_tot) * 100.0, 1) if mem_tot > 0 else 0.0
+            return {"cpu_percent": round(cpu, 1), "mem_percent": mem_pct}
+        except Exception:
+            return {"cpu_percent": 0.0, "mem_percent": 0.0}
+
+    async def revoke_client_uuid(
+        self,
+        *,
+        email: str,
+        targets: list[tuple[int, str, dict[str, Any]]],
+    ) -> dict[str, str]:
+        import secrets
+        import uuid as uuid_lib
+        from urllib.parse import quote
+
+        new_uuid = str(uuid_lib.uuid4())
+        new_sub_id = secrets.token_hex(8)
+        encoded_email = quote(email, safe="")
+
+        # Try 3x-ui v3.x unified update first
+        try:
+            await self._request(
+                "POST",
+                f"/panel/api/clients/update/{encoded_email}",
+                json_body={"uuid": new_uuid, "subId": new_sub_id},
+            )
+            return {"uuid": new_uuid, "sub_id": new_sub_id}
+        except XUIClientError:
+            pass
+
+        # Fallback: update each inbound client record
+        for inbound_id, old_uuid, raw_client in targets:
+            base = copy.deepcopy(raw_client or {})
+            base["id"] = new_uuid
+            base["email"] = email
+            base["subId"] = new_sub_id
+            payload = {
+                "id": inbound_id,
+                "settings": json.dumps({"clients": [base]}, ensure_ascii=False),
+            }
+            await self._request("POST", f"/panel/api/inbounds/updateClient/{old_uuid}", json_body=payload)
+        return {"uuid": new_uuid, "sub_id": new_sub_id}
+
 
 class MockXUIClient(BaseXUIClient):
     """In-memory mock 3x-ui panel for local testing, demos, and automated tests."""
@@ -921,6 +1001,42 @@ class MockXUIClient(BaseXUIClient):
             if client.email.strip().lower() == norm:
                 client.enable = bool(enable)
                 client.raw_client["enable"] = bool(enable)
+
+    async def get_client_ips(self, email: str) -> list[str]:
+        norm = email.strip().lower()
+        for client in self._clients:
+            if client.email.strip().lower() == norm:
+                ips = client.raw_client.get("_mock_ips")
+                if isinstance(ips, list):
+                    return list(ips)
+                return ["185.10.20.30"]
+        return []
+
+    async def get_server_status(self) -> dict[str, Any]:
+        return {"cpu_percent": 18.4, "mem_percent": 41.2}
+
+    async def revoke_client_uuid(
+        self,
+        *,
+        email: str,
+        targets: list[tuple[int, str, dict[str, Any]]],
+    ) -> dict[str, str]:
+        import secrets
+        import uuid as uuid_lib
+
+        new_uuid = str(uuid_lib.uuid4())
+        new_sub_id = secrets.token_hex(8)
+        norm = email.strip().lower()
+        found = False
+        for client in self._clients:
+            if client.email.strip().lower() == norm:
+                client.client_uuid = new_uuid
+                client.raw_client["id"] = new_uuid
+                client.raw_client["subId"] = new_sub_id
+                found = True
+        if not found:
+            raise XUIClientError(f"کاربر {email} در حالت Mock یافت نشد.")
+        return {"uuid": new_uuid, "sub_id": new_sub_id}
 
 
 _mock_singleton: MockXUIClient | None = None

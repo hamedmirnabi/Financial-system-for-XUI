@@ -1,0 +1,659 @@
+/* ==========================================================================
+   WarpDrive v4.0 — Advanced Accounting, Wallets, Discounts, Referrals,
+   Audit Log, Abuse Monitor, Auto Backup, Telegram Alerts & Multi-Node UI
+   ========================================================================== */
+
+function esc(val) {
+  return String(val ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+function isSuperAdmin() {
+  return Boolean(state && state.user && state.user.role === "admin");
+}
+
+function openModal(title, html, wide = false) {
+  return showModal(title, html, wide);
+}
+
+const EXPENSE_CAT_LABELS = {
+  server: "سرور خارج",
+  iran_relay: "سرور ایران / تانل",
+  domain: "دامنه و SSL",
+  ads: "تبلیغات",
+  other: "سایر",
+};
+
+const CYCLE_LABELS = {
+  monthly: "ماهانه",
+  one_time: "یک‌باره",
+};
+
+// --- 1. Dashboard Extensions (Net Profit, Retention, Top Plans) ---
+window.renderDashboardExtensions = function renderDashboardExtensions(data) {
+  const k = data.kpis || {};
+  const netEl = document.getElementById("kpi-net-profit");
+  const expSub = document.getElementById("kpi-expenses-sub");
+  if (netEl) {
+    netEl.textContent = fmtMoney(k.net_profit_month || 0);
+    netEl.className = `kpi-value num ${(k.net_profit_month || 0) >= 0 ? "text-success" : "text-danger"}`;
+  }
+  if (expSub) {
+    const costGb = k.cost_per_gb_sold > 0 ? ` | هزینه هر GB: ${fmtMoney(k.cost_per_gb_sold)}` : "";
+    expSub.textContent = `هزینه ماه: ${fmtMoney(k.this_month_expenses || 0)}${costGb}`;
+  }
+
+  const retEl = document.getElementById("kpi-retention");
+  const retSub = document.getElementById("kpi-retention-sub");
+  if (retEl) {
+    retEl.textContent = `${fmtNum(k.retention_rate_pct || 0)}٪`;
+  }
+  if (retSub) {
+    retSub.textContent = `${fmtNum(k.retained_buyers || 0)} از ${fmtNum(k.unique_buyers || 0)} مشتری تمدید کرده‌اند`;
+  }
+
+  const tpBody = document.getElementById("top-plans-body");
+  if (tpBody) {
+    const plans = data.top_plans || [];
+    if (!plans.length) {
+      tpBody.innerHTML = `<tr><td colspan="3" class="muted" style="text-align:center">هنوز فروشی ثبت نشده است.</td></tr>`;
+    } else {
+      tpBody.innerHTML = plans
+        .map(
+          (p) => `<tr>
+            <td><strong>${esc(p.plan_name)}</strong></td>
+            <td class="num">${fmtNum(p.count)}</td>
+            <td class="num text-success"><strong>${fmtMoney(p.revenue)}</strong></td>
+          </tr>`
+        )
+        .join("");
+    }
+  }
+};
+
+// --- 2. Finance Tab (Expenses, Profit Summary, Discounts, Referrals) ---
+window.loadFinanceTab = async function loadFinanceTab() {
+  if (!isSuperAdmin()) return;
+  try {
+    const [summary, expenses, discounts, referrals] = await Promise.all([
+      api("/api/finance/profit-summary?days=30"),
+      api("/api/finance/expenses"),
+      api("/api/finance/discounts"),
+      api("/api/finance/referrals"),
+    ]);
+
+    document.getElementById("fin-revenue").textContent = fmtMoney(summary.revenue || 0);
+    document.getElementById("fin-expenses").textContent = fmtMoney(summary.expenses || 0);
+    const npEl = document.getElementById("fin-net-profit");
+    npEl.textContent = fmtMoney(summary.net_profit || 0);
+    npEl.className = `kpi-value num ${(summary.net_profit || 0) >= 0 ? "text-success" : "text-danger"}`;
+    document.getElementById("fin-margin-sub").textContent = `حاشیه سود: ${fmtNum(summary.profit_margin_pct || 0)}٪`;
+    document.getElementById("fin-cost-per-gb").textContent =
+      `حجم فروخته‌شده ۳۰ روزه: ${fmtNum(summary.gb_sold || 0)} GB | هزینه هر GB: ${fmtMoney(summary.cost_per_gb || 0)} | درآمد هر GB: ${fmtMoney(summary.revenue_per_gb || 0)}`;
+
+    const expBody = document.getElementById("expenses-table-body");
+    expBody.innerHTML = expenses.length
+      ? expenses
+          .map(
+            (e) => `<tr>
+              <td><strong>${esc(e.title)}</strong></td>
+              <td><span class="badge badge-muted">${esc(EXPENSE_CAT_LABELS[e.category] || e.category)}</span></td>
+              <td>${esc(CYCLE_LABELS[e.billing_cycle] || e.billing_cycle)}</td>
+              <td class="num text-warn"><strong>${fmtMoney(e.amount)}</strong></td>
+              <td>${fmtDate(e.incurred_at)}</td>
+              <td class="muted">${esc(e.note || "—")}</td>
+              <td><button class="btn btn-danger btn-sm" onclick="deleteExpenseItem(${e.id})">حذف</button></td>
+            </tr>`
+          )
+          .join("")
+      : `<tr><td colspan="7" class="muted" style="text-align:center">هنوز هزینه‌ای ثبت نشده است.</td></tr>`;
+
+    const dcBody = document.getElementById("discounts-table-body");
+    dcBody.innerHTML = discounts.length
+      ? discounts
+          .map(
+            (d) => `<tr>
+              <td><code dir="ltr"><strong>${esc(d.code)}</strong></code></td>
+              <td class="num">${d.discount_type === "percent" ? `${fmtNum(d.value)}٪` : fmtMoney(d.value)}</td>
+              <td class="num">${fmtNum(d.used_count)} / ${d.max_uses > 0 ? fmtNum(d.max_uses) : "∞"}</td>
+              <td>${esc(d.group_name || "همه")}</td>
+              <td>${d.is_active ? `<span class="badge badge-success">فعال</span>` : `<span class="badge badge-muted">غیرفعال</span>`}</td>
+              <td><button class="btn btn-danger btn-sm" onclick="deleteDiscountItem(${d.id})">حذف</button></td>
+            </tr>`
+          )
+          .join("")
+      : `<tr><td colspan="6" class="muted" style="text-align:center">کد تخفیفی تعریف نشده است.</td></tr>`;
+
+    const refBody = document.getElementById("referrals-table-body");
+    refBody.innerHTML = referrals.length
+      ? referrals
+          .map(
+            (r) => `<tr>
+              <td><strong>${esc(r.referrer_email)}</strong></td>
+              <td>${esc(r.referee_email)}</td>
+              <td class="num">+${fmtNum(r.reward_days)} روز / +${fmtNum(r.reward_gb)} GB</td>
+              <td>${r.applied ? `<span class="badge badge-success">اعمال‌شده</span>` : `<span class="badge badge-warn">در انتظار</span>`}</td>
+              <td>${fmtDate(r.created_at)}</td>
+            </tr>`
+          )
+          .join("")
+      : `<tr><td colspan="5" class="muted" style="text-align:center">هنوز معرفی مشتری ثبت نشده است.</td></tr>`;
+  } catch (err) {
+    toast(err.message, "error");
+  }
+};
+
+window.deleteExpenseItem = async function deleteExpenseItem(id) {
+  if (!confirm("این هزینه حذف شود؟")) return;
+  try {
+    await api(`/api/finance/expenses/${id}`, { method: "DELETE" });
+    toast("هزینه حذف شد.");
+    loadFinanceTab();
+  } catch (err) {
+    toast(err.message, "error");
+  }
+};
+
+window.deleteDiscountItem = async function deleteDiscountItem(id) {
+  if (!confirm("این کد تخفیف حذف شود؟")) return;
+  try {
+    await api(`/api/finance/discounts/${id}`, { method: "DELETE" });
+    toast("کد تخفیف حذف شد.");
+    loadFinanceTab();
+  } catch (err) {
+    toast(err.message, "error");
+  }
+};
+
+document.getElementById("btn-new-expense")?.addEventListener("click", () => {
+  openModal(
+    "ثبت هزینه جدید",
+    `<form id="expense-form">
+      <div class="form-group">
+        <label>عنوان هزینه (مثلاً سرور هتزنر آلمان)</label>
+        <input id="exp-title" type="text" required placeholder="سرور هتزنر هلند" />
+      </div>
+      <div class="form-row">
+        <div class="form-group">
+          <label>دسته‌بندی</label>
+          <select id="exp-cat">
+            <option value="server">سرور خارج</option>
+            <option value="iran_relay">سرور ایران / تانل</option>
+            <option value="domain">دامنه و SSL</option>
+            <option value="ads">تبلیغات</option>
+            <option value="other">سایر</option>
+          </select>
+        </div>
+        <div class="form-group">
+          <label>دوره تکرار</label>
+          <select id="exp-cycle">
+            <option value="monthly">ماهانه (تکرارشونده)</option>
+            <option value="one_time">یک‌باره</option>
+          </select>
+        </div>
+      </div>
+      <div class="form-group">
+        <label>مبلغ (${esc(state.currency)})</label>
+        <input id="exp-amount" type="number" min="1" required placeholder="2500000" />
+      </div>
+      <div class="form-group">
+        <label>توضیحات</label>
+        <input id="exp-note" type="text" placeholder="اختیاری" />
+      </div>
+      <button type="submit" class="btn btn-primary btn-full">ثبت هزینه</button>
+    </form>`
+  );
+  document.getElementById("expense-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    try {
+      await api("/api/finance/expenses", {
+        method: "POST",
+        body: {
+          title: document.getElementById("exp-title").value.trim(),
+          category: document.getElementById("exp-cat").value,
+          billing_cycle: document.getElementById("exp-cycle").value,
+          amount: Number(document.getElementById("exp-amount").value),
+          currency: state.currency,
+          note: document.getElementById("exp-note").value.trim(),
+        },
+      });
+      closeModal();
+      toast("هزینه با موفقیت ثبت شد.");
+      loadFinanceTab();
+    } catch (err) {
+      toast(err.message, "error");
+    }
+  });
+});
+
+document.getElementById("btn-new-discount")?.addEventListener("click", () => {
+  const groupOpts = `<option value="">همه گروه‌ها</option>` + (state.groups || []).map((g) => `<option value="${esc(g.name)}">${esc(g.name)}</option>`).join("");
+  openModal(
+    "ساخت کد تخفیف جدید",
+    `<form id="discount-form">
+      <div class="form-row">
+        <div class="form-group">
+          <label>کد تخفیف (لاتین)</label>
+          <input id="dc-code" type="text" dir="ltr" required placeholder="NOWRUZ20" />
+        </div>
+        <div class="form-group">
+          <label>نوع تخفیف</label>
+          <select id="dc-type">
+            <option value="percent">درصدی (٪)</option>
+            <option value="fixed">مبلغ ثابت (${esc(state.currency)})</option>
+          </select>
+        </div>
+      </div>
+      <div class="form-row">
+        <div class="form-group">
+          <label>مقدار تخفیف</label>
+          <input id="dc-value" type="number" min="1" required placeholder="20" />
+        </div>
+        <div class="form-group">
+          <label>سقف تعداد استفاده (۰ = نامحدود)</label>
+          <input id="dc-max" type="number" min="0" value="0" />
+        </div>
+      </div>
+      <div class="form-group">
+        <label>محدود به گروه (اختیاری)</label>
+        <select id="dc-group">${groupOpts}</select>
+      </div>
+      <button type="submit" class="btn btn-primary btn-full">ذخیره کد تخفیف</button>
+    </form>`
+  );
+  document.getElementById("discount-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    try {
+      await api("/api/finance/discounts", {
+        method: "POST",
+        body: {
+          code: document.getElementById("dc-code").value.trim(),
+          discount_type: document.getElementById("dc-type").value,
+          value: Number(document.getElementById("dc-value").value),
+          max_uses: Number(document.getElementById("dc-max").value || 0),
+          group_name: document.getElementById("dc-group").value || null,
+          is_active: true,
+        },
+      });
+      closeModal();
+      toast("کد تخفیف ساخته شد.");
+      loadFinanceTab();
+    } catch (err) {
+      toast(err.message, "error");
+    }
+  });
+});
+
+// --- 3. Reseller Wallets Table (in #tab-users) ---
+window.loadWalletsTable = async function loadWalletsTable() {
+  const body = document.getElementById("wallets-table-body");
+  if (!body || !isSuperAdmin()) return;
+  try {
+    const rows = await api("/api/finance/wallets");
+    if (!rows.length) {
+      body.innerHTML = `<tr><td colspan="6" class="muted" style="text-align:center">نماینده‌ای ثبت نشده است.</td></tr>`;
+      return;
+    }
+    body.innerHTML = rows
+      .map(
+        (w) => `<tr>
+          <td><strong>${esc(w.username)}</strong></td>
+          <td><span class="badge badge-info">${esc(w.allowed_group || "—")}</span></td>
+          <td>${w.wallet_enabled ? `<span class="badge badge-success">فعال (کسر خودکار)</span>` : `<span class="badge badge-muted">غیرفعال</span>`}</td>
+          <td class="num ${w.wallet_balance >= 0 ? "text-success" : "text-danger"}"><strong>${fmtMoney(w.wallet_balance)}</strong></td>
+          <td class="num">${fmtMoney(w.credit_limit)}</td>
+          <td>
+            <div class="btn-row">
+              <button class="btn btn-primary btn-sm" onclick="openWalletTopupModal(${w.user_id}, '${esc(w.username)}', ${w.wallet_enabled}, ${w.credit_limit})">شارژ / تنظیم</button>
+              <button class="btn btn-secondary btn-sm" onclick="openWalletLedgerModal(${w.user_id}, '${esc(w.username)}')">گردش حساب</button>
+            </div>
+          </td>
+        </tr>`
+      )
+      .join("");
+  } catch (err) {
+    toast(err.message, "error");
+  }
+};
+
+window.openWalletTopupModal = function openWalletTopupModal(userId, username, enabled, creditLimit) {
+  openModal(
+    `شارژ و تنظیم کیف پول — ${username}`,
+    `<form id="wallet-topup-form">
+      <div class="form-row">
+        <div class="form-group">
+          <label>نوع عملیات</label>
+          <select id="wt-type">
+            <option value="topup">شارژ (افزایش موجودی +)</option>
+            <option value="charge">کسر دستی (-)</option>
+            <option value="refund">بازگشت وجه (+)</option>
+          </select>
+        </div>
+        <div class="form-group">
+          <label>مبلغ (${esc(state.currency)})</label>
+          <input id="wt-amount" type="number" min="1" required placeholder="1000000" />
+        </div>
+      </div>
+      <div class="form-group">
+        <label>سقف اعتبار / نسیه مجاز (${esc(state.currency)})</label>
+        <input id="wt-credit" type="number" min="0" value="${Number(creditLimit || 0)}" />
+      </div>
+      <div class="form-group">
+        <label class="checkbox-row">
+          <input id="wt-enabled" type="checkbox" ${enabled ? "checked" : ""} />
+          <span>فعال بودن کسر خودکار از کیف پول هنگام ساخت و تمدید</span>
+        </label>
+      </div>
+      <div class="form-group">
+        <label>توضیحات</label>
+        <input id="wt-note" type="text" placeholder="واریز کارت به کارت..." />
+      </div>
+      <button type="submit" class="btn btn-primary btn-full">ثبت در کیف پول</button>
+    </form>`
+  );
+  document.getElementById("wallet-topup-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    try {
+      await api(`/api/finance/wallets/${userId}/topup`, {
+        method: "POST",
+        body: {
+          tx_type: document.getElementById("wt-type").value,
+          amount: Number(document.getElementById("wt-amount").value),
+          credit_limit: Number(document.getElementById("wt-credit").value || 0),
+          enable_wallet: document.getElementById("wt-enabled").checked,
+          note: document.getElementById("wt-note").value.trim(),
+        },
+      });
+      closeModal();
+      toast("کیف پول نماینده به‌روزرسانی شد.");
+      loadWalletsTable();
+    } catch (err) {
+      toast(err.message, "error");
+    }
+  });
+};
+
+window.openWalletLedgerModal = async function openWalletLedgerModal(userId, username) {
+  try {
+    const rows = await api(`/api/finance/wallets/${userId}/ledger`);
+    const html = rows.length
+      ? `<div class="table-wrap"><table><thead><tr><th>تاریخ</th><th>نوع</th><th>مبلغ</th><th>مانده پس از عملیات</th><th>توضیح</th></tr></thead><tbody>` +
+        rows
+          .map(
+            (r) => `<tr>
+              <td>${fmtDate(r.created_at)}</td>
+              <td><span class="badge ${r.amount >= 0 ? "badge-success" : "badge-warn"}">${esc(r.tx_type)}</span></td>
+              <td class="num ${r.amount >= 0 ? "text-success" : "text-danger"}">${r.amount >= 0 ? "+" : ""}${fmtMoney(r.amount)}</td>
+              <td class="num"><strong>${fmtMoney(r.balance_after)}</strong></td>
+              <td class="muted">${esc(r.note)}</td>
+            </tr>`
+          )
+          .join("") +
+        `</tbody></table></div>`
+      : `<p class="muted">هنوز گردشی برای این کیف پول ثبت نشده است.</p>`;
+    openModal(`گردش کیف پول — ${username}`, html, true);
+  } catch (err) {
+    toast(err.message, "error");
+  }
+};
+
+// --- 4. Monitoring & Audit Log Tab ---
+window.loadMonitoringTab = async function loadMonitoringTab() {
+  if (!isSuperAdmin()) return;
+  try {
+    const search = (document.getElementById("audit-search")?.value || "").trim();
+    const [abuse, logs] = await Promise.all([
+      api("/api/monitoring/abuse"),
+      api(`/api/audit-logs?limit=120${search ? `&search=${encodeURIComponent(search)}` : ""}`),
+    ]);
+
+    document.getElementById("abuse-threshold-summary").textContent =
+      `تاریخ ${abuse.date} — آستانه هشدار: مصرف روزانه ≥ ${abuse.daily_gb_threshold} GB یا IP ≥ ${abuse.max_ips_threshold} | موارد مشکوک: ${fmtNum(abuse.flagged_count)}`;
+
+    const list = abuse.flagged.length ? abuse.flagged : abuse.top_consumers;
+    const abBody = document.getElementById("abuse-table-body");
+    abBody.innerHTML = list.length
+      ? list
+          .map(
+            (u) => `<tr>
+              <td><strong>${esc(u.email)}</strong></td>
+              <td><span class="badge badge-info">${esc(u.group_name)}</span></td>
+              <td class="num">${fmtNum(u.daily_gb)} GB</td>
+              <td class="num">${fmtNum(u.distinct_ips_count)}</td>
+              <td>${u.flagged ? `<span class="badge badge-danger">${esc(u.reasons.join(" | "))}</span>` : `<span class="badge badge-muted">عادی</span>`}</td>
+              <td>${u.enable ? `<span class="badge badge-success">فعال</span>` : `<span class="badge badge-danger">غیرفعال</span>`}</td>
+            </tr>`
+          )
+          .join("")
+      : `<tr><td colspan="6" class="muted" style="text-align:center">امروز داده مصرف یا مورد مشکوکی ثبت نشده است.</td></tr>`;
+
+    const logBody = document.getElementById("audit-logs-body");
+    logBody.innerHTML = logs.length
+      ? logs
+          .map(
+            (l) => `<tr>
+              <td>${fmtDate(l.created_at)}</td>
+              <td><strong>${esc(l.actor_username)}</strong> <span class="muted">(${esc(l.actor_role)})</span></td>
+              <td><span class="badge badge-muted">${esc(l.action)}</span></td>
+              <td dir="ltr">${esc(l.target_id || "—")}</td>
+              <td>${esc(l.summary)}</td>
+              <td class="muted" dir="ltr">${esc(l.ip_address || "—")}</td>
+            </tr>`
+          )
+          .join("")
+      : `<tr><td colspan="6" class="muted" style="text-align:center">لاگی یافت نشد.</td></tr>`;
+  } catch (err) {
+    toast(err.message, "error");
+  }
+};
+
+document.getElementById("btn-refresh-abuse")?.addEventListener("click", () => loadMonitoringTab());
+document.getElementById("btn-audit-search")?.addEventListener("click", () => loadMonitoringTab());
+
+// --- 5. Multi-Node, Telegram Automation & Backups (in #tab-settings) ---
+window.loadSettingsExtensions = async function loadSettingsExtensions() {
+  if (!isSuperAdmin()) return;
+  try {
+    const [nodes, autoCfg, backups] = await Promise.all([
+      api("/api/nodes"),
+      api("/api/settings/automation"),
+      api("/api/backups"),
+    ]);
+
+    state.nodes = nodes;
+    const nBody = document.getElementById("nodes-table-body");
+    if (nBody) {
+      nBody.innerHTML = nodes
+        .map(
+          (n) => `<tr>
+            <td><strong>${esc(n.name)}</strong> ${n.is_default ? `<span class="badge badge-info">پیش‌فرض</span>` : ""}</td>
+            <td dir="ltr">${esc(n.base_url)}</td>
+            <td>${n.last_status === "online" ? `<span class="badge badge-success">آنلاین</span>` : n.last_status === "offline" ? `<span class="badge badge-danger">آفلاین</span>` : `<span class="badge badge-muted">بررسی‌نشده</span>`}</td>
+            <td class="num">${fmtNum(n.last_client_count)}</td>
+            <td class="num" dir="ltr">${n.last_cpu_percent}% / ${n.last_mem_percent}%</td>
+            <td>
+              <div class="btn-row">
+                <button class="btn btn-secondary btn-sm" onclick="checkNodeHealthItem(${n.id})">تست و بار</button>
+                ${!n.is_default ? `<button class="btn btn-danger btn-sm" onclick="deleteNodeItem(${n.id})">حذف</button>` : ""}
+              </div>
+            </td>
+          </tr>`
+        )
+        .join("");
+    }
+
+    document.getElementById("cfg-tg-token").value = autoCfg.tg_bot_token || "";
+    document.getElementById("cfg-tg-admin-chat").value = autoCfg.tg_admin_chat_id || "";
+    document.getElementById("cfg-tg-backup-chat").value = autoCfg.tg_backup_chat_id || "";
+    document.getElementById("cfg-portal-base-url").value = autoCfg.portal_base_url || "";
+    document.getElementById("cfg-abuse-gb").value = autoCfg.abuse_daily_gb_threshold || 15;
+    document.getElementById("cfg-abuse-ips").value = autoCfg.abuse_max_ips_threshold || 3;
+    document.getElementById("cfg-tg-alerts-enabled").checked = !!autoCfg.tg_alerts_enabled;
+    document.getElementById("cfg-tg-welcome-enabled").checked = !!autoCfg.tg_welcome_enabled;
+    document.getElementById("cfg-auto-backup-enabled").checked = !!autoCfg.auto_backup_enabled;
+    document.getElementById("cfg-auto-backup-hours").value = autoCfg.auto_backup_interval_hours || 24;
+
+    const bBody = document.getElementById("backups-table-body");
+    if (bBody) {
+      const files = backups.files || [];
+      bBody.innerHTML = files.length
+        ? files
+            .slice(0, 8)
+            .map(
+              (f) => `<tr>
+                <td dir="ltr">${esc(f.filename)}</td>
+                <td class="num">${(f.size_bytes / 1024).toFixed(1)} KB</td>
+                <td><button class="btn btn-secondary btn-sm" onclick="downloadBackupFile('${esc(f.filename)}')">دانلود</button></td>
+              </tr>`
+            )
+            .join("")
+        : `<tr><td colspan="3" class="muted" style="text-align:center">هنوز بکاپی ساخته نشده است.</td></tr>`;
+    }
+  } catch (err) {
+    toast(err.message, "error");
+  }
+};
+
+window.checkNodeHealthItem = async function checkNodeHealthItem(id) {
+  try {
+    await api(`/api/nodes/${id}/check`, { method: "POST" });
+    toast("وضعیت و بار سرور بررسی شد.");
+    loadSettingsExtensions();
+  } catch (err) {
+    toast(err.message, "error");
+  }
+};
+
+window.deleteNodeItem = async function deleteNodeItem(id) {
+  if (!confirm("این سرور حذف شود؟")) return;
+  try {
+    await api(`/api/nodes/${id}`, { method: "DELETE" });
+    toast("سرور حذف شد.");
+    loadSettingsExtensions();
+  } catch (err) {
+    toast(err.message, "error");
+  }
+};
+
+window.downloadBackupFile = async function downloadBackupFile(filename) {
+  try {
+    const res = await fetch(`/api/backups/download/${encodeURIComponent(filename)}`, {
+      headers: { Authorization: `Bearer ${state.token}` },
+    });
+    if (!res.ok) throw new Error("خطا در دانلود بکاپ");
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  } catch (err) {
+    toast(err.message, "error");
+  }
+};
+
+document.getElementById("btn-save-automation")?.addEventListener("click", async () => {
+  try {
+    await api("/api/settings/automation", {
+      method: "PUT",
+      body: {
+        tg_bot_token: document.getElementById("cfg-tg-token").value.trim(),
+        tg_admin_chat_id: document.getElementById("cfg-tg-admin-chat").value.trim(),
+        tg_backup_chat_id: document.getElementById("cfg-tg-backup-chat").value.trim(),
+        portal_base_url: document.getElementById("cfg-portal-base-url").value.trim(),
+        abuse_daily_gb_threshold: Number(document.getElementById("cfg-abuse-gb").value || 15),
+        abuse_max_ips_threshold: Number(document.getElementById("cfg-abuse-ips").value || 3),
+        tg_alerts_enabled: document.getElementById("cfg-tg-alerts-enabled").checked,
+        tg_welcome_enabled: document.getElementById("cfg-tg-welcome-enabled").checked,
+        auto_backup_enabled: document.getElementById("cfg-auto-backup-enabled").checked,
+        auto_backup_interval_hours: Number(document.getElementById("cfg-auto-backup-hours").value || 24),
+      },
+    });
+    toast("تنظیمات اعلان‌ها و بکاپ ذخیره شد.");
+    loadSettingsExtensions();
+  } catch (err) {
+    toast(err.message, "error");
+  }
+});
+
+document.getElementById("btn-test-tg")?.addEventListener("click", async () => {
+  try {
+    await api("/api/settings/automation/test-telegram", { method: "POST" });
+    toast("پیام تست با موفقیت به تلگرام ارسال شد.");
+  } catch (err) {
+    toast(err.message, "error");
+  }
+});
+
+document.getElementById("btn-run-backup-now")?.addEventListener("click", async () => {
+  try {
+    const res = await api("/api/backups/run?send_telegram=true", { method: "POST" });
+    toast(`بکاپ ساخته شد (${res.filename})${res.telegram_sent ? " و به تلگرام ارسال گردید." : "."}`);
+    loadSettingsExtensions();
+  } catch (err) {
+    toast(err.message, "error");
+  }
+});
+
+document.getElementById("btn-new-node")?.addEventListener("click", () => {
+  openModal(
+    "افزودن سرور 3x-ui جدید",
+    `<form id="node-create-form">
+      <div class="form-group">
+        <label>نام سرور</label>
+        <input id="nd-name" type="text" required placeholder="آلمان ۲ - هتزنر" />
+      </div>
+      <div class="form-group">
+        <label>آدرس پنل 3x-ui (Base URL)</label>
+        <input id="nd-url" type="text" dir="ltr" required placeholder="https://de2.domain.com:2053" />
+      </div>
+      <div class="form-group">
+        <label>آدرس پایه Subscription (اختیاری)</label>
+        <input id="nd-sub" type="text" dir="ltr" placeholder="https://sub2.domain.com:2096/sub/" />
+      </div>
+      <div class="form-row">
+        <div class="form-group">
+          <label>نام کاربری پنل</label>
+          <input id="nd-user" type="text" dir="ltr" />
+        </div>
+        <div class="form-group">
+          <label>رمز عبور پنل</label>
+          <input id="nd-pass" type="password" dir="ltr" />
+        </div>
+      </div>
+      <div class="form-group">
+        <label>یا API Token (Bearer)</label>
+        <input id="nd-token" type="text" dir="ltr" placeholder="اختیاری" />
+      </div>
+      <button type="submit" class="btn btn-primary btn-full">ثبت سرور</button>
+    </form>`
+  );
+  document.getElementById("node-create-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    try {
+      await api("/api/nodes", {
+        method: "POST",
+        body: {
+          name: document.getElementById("nd-name").value.trim(),
+          base_url: document.getElementById("nd-url").value.trim(),
+          sub_base_url: document.getElementById("nd-sub").value.trim(),
+          username: document.getElementById("nd-user").value.trim(),
+          password: document.getElementById("nd-pass").value,
+          api_token: document.getElementById("nd-token").value.trim(),
+          is_active: true,
+        },
+      });
+      closeModal();
+      toast("سرور جدید اضافه شد.");
+      loadSettingsExtensions();
+    } catch (err) {
+      toast(err.message, "error");
+    }
+  });
+});
