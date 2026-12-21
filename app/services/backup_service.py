@@ -169,3 +169,134 @@ async def run_scheduled_backup_if_due(db: Session) -> dict[str, Any] | None:
         db.add(RuntimeSetting(key="auto_backup_last_run", value=now.isoformat(), updated_at=now))
     db.commit()
     return info
+
+
+def restore_sqlite_backup_bytes(
+    raw_bytes: bytes,
+    filename: str = "backup.db.gz",
+    backup_dir: Path | None = None,
+) -> dict[str, Any]:
+    """Validate and atomically restore a .db or .db.gz SQLite backup into the live database.
+
+    - Supports both gzip-compressed (.db.gz) and uncompressed (.db) SQLite files.
+    - Verifies SQLite magic header, PRAGMA integrity_check, and core billing tables.
+    - Creates a pre-restore safety backup of the current database before replacing it.
+    - Disposes SQLAlchemy connection pool and runs ensure_sqlite_migrations on the restored DB.
+    """
+    import tempfile
+
+    import app.database as db_mod
+    from app.database import Base, ensure_sqlite_migrations
+
+    dst_path = _resolve_sqlite_path()
+    if dst_path is None:
+        raise RuntimeError("بازیابی فقط برای دیتابیس SQLite پشتیبانی می‌شود.")
+    if not raw_bytes or len(raw_bytes) < 100:
+        raise ValueError("فایل بکاپ خالی یا نامعتبر است.")
+
+    # Decompress if gzip magic header (\x1f\x8b) is present
+    if raw_bytes[:2] == b"\x1f\x8b":
+        try:
+            db_bytes = gzip.decompress(raw_bytes)
+        except Exception as exc:
+            raise ValueError(f"خطا در باز کردن فایل فشرده gzip: {exc}") from exc
+    else:
+        db_bytes = raw_bytes
+
+    if not db_bytes.startswith(b"SQLite format 3\x00"):
+        raise ValueError("فایل انتخاب‌شده یک دیتابیس معتبر SQLite نیست.")
+
+    dst_path.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(prefix="wd_restore_", suffix=".db", delete=False) as tmp:
+        tmp.write(db_bytes)
+        tmp_path = Path(tmp.name)
+
+    try:
+        # 1. Validate integrity & core tables on staged file
+        chk_conn = sqlite3.connect(str(tmp_path))
+        try:
+            integrity = chk_conn.execute("PRAGMA integrity_check").fetchone()
+            if not integrity or str(integrity[0]).lower() != "ok":
+                raise ValueError(f"فایل بکاپ آسیب دیده است (integrity_check={integrity}).")
+            tables = {
+                row[0]
+                for row in chk_conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
+            }
+            required = {"admin_users", "plans", "transactions"}
+            missing = required - tables
+            if missing:
+                raise ValueError(f"این فایل بکاپ متعلق به WarpDrive نیست (جدول‌های مفقود: {', '.join(sorted(missing))}).")
+
+            def _count(tbl: str) -> int:
+                if tbl not in tables:
+                    return 0
+                r = chk_conn.execute(f"SELECT COUNT(*) FROM {tbl}").fetchone()
+                return int(r[0]) if r else 0
+
+            stats = {
+                "clients": _count("client_snapshots"),
+                "transactions": _count("transactions"),
+                "plans": _count("plans"),
+                "expenses": _count("expenses"),
+                "resellers": int(
+                    chk_conn.execute("SELECT COUNT(*) FROM admin_users WHERE role='reseller'").fetchone()[0]
+                ),
+            }
+        finally:
+            chk_conn.close()
+
+        # 2. Take a pre-restore safety backup of current DB (if present)
+        safety_name = ""
+        if dst_path.exists() and dst_path.stat().st_size > 0:
+            try:
+                safety_info = create_sqlite_backup(backup_dir=backup_dir)
+                safety_name = safety_info["filename"]
+            except Exception as exc:
+                logger.warning("Pre-restore safety backup skipped: %s", exc)
+
+        # 3. Dispose active SQLAlchemy connections before atomic SQLite online restore
+        try:
+            db_mod.engine.dispose()
+        except Exception:
+            pass
+
+        src_conn = sqlite3.connect(str(tmp_path))
+        dst_conn = sqlite3.connect(str(dst_path))
+        try:
+            src_conn.backup(dst_conn)
+        finally:
+            dst_conn.close()
+            src_conn.close()
+
+        # 4. Dispose again & apply any newer schema migrations onto the restored DB
+        try:
+            db_mod.engine.dispose()
+        except Exception:
+            pass
+        Base.metadata.create_all(bind=db_mod.engine)
+        ensure_sqlite_migrations(db_mod.engine)
+
+        return {
+            "ok": True,
+            "restored_from": filename,
+            "safety_backup": safety_name,
+            "stats": stats,
+            "restored_at": datetime.now(timezone.utc).isoformat(),
+        }
+    finally:
+        try:
+            tmp_path.unlink()
+        except OSError:
+            pass
+
+
+def restore_local_backup(filename: str, backup_dir: Path | None = None) -> dict[str, Any]:
+    safe_name = Path(filename).name
+    if not safe_name.startswith("warpdrive_backup_") or not safe_name.endswith(".db.gz"):
+        raise ValueError("نام فایل بکاپ نامعتبر است.")
+    out_dir = (backup_dir or BACKUP_DIR).resolve()
+    file_path = (out_dir / safe_name).resolve()
+    if not file_path.exists():
+        raise FileNotFoundError("فایل بکاپ یافت نشد.")
+    return restore_sqlite_backup_bytes(file_path.read_bytes(), filename=safe_name, backup_dir=backup_dir)
+

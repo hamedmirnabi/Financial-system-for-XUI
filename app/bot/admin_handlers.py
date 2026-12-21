@@ -41,7 +41,7 @@ from app.models import (
 from app.routers.nodes_router import build_client_for_node, ensure_default_node, select_least_loaded_node
 from app.routers.portal_router import build_portal_url, ensure_portal_token
 from app.services.audit_service import record_audit
-from app.services.backup_service import create_sqlite_backup
+from app.services.backup_service import create_sqlite_backup, restore_sqlite_backup_bytes
 from app.services.notification_service import get_notification_config
 from app.services.sync_engine import (
     MS_PER_DAY,
@@ -555,7 +555,7 @@ async def _show_store_settings(db: Session, api: TelegramBotAPI, chat_id: str, e
             ("🔴 خاموش کردن فروشگاه" if cfg.get("bot_enabled") else "🟢 روشن کردن فروشگاه", "adm_tog_store"),
             ("🧪 تغییر وضعیت تست", "adm_tog_test"),
         ],
-        [("🗄 دریافت بکاپ فوری دیتابیس", "adm_backup_now")],
+        [("🗄 دریافت بکاپ فوری", "adm_backup_now"), ("♻️ بازیابی بکاپ", "adm_restore_start")],
         [("🔙 بازگشت", "adm_menu")],
     ])
     if edit_msg_id:
@@ -1194,6 +1194,17 @@ async def handle_admin_callback(db: Session, api: TelegramBotAPI, callback: dict
             await api.send_message(chat_id, f"❌ خطا در ساخت بکاپ: {exc}")
         return True
 
+    if data == "adm_restore_start":
+        set_session(db, chat_id, "adm_restore_wait_file", {})
+        await api.send_message(
+            chat_id,
+            "♻️ <b>بازیابی دیتابیس از فایل بکاپ</b>\n\n"
+            "فایل بکاپ <code>.db.gz</code> یا <code>.db</code> خود را همینجا <b>فوروارد یا ارسال</b> کنید.\n"
+            "⚠️ قبل از جایگزینی، یک بکاپ امنیتی از دیتابیس فعلی گرفته می‌شود و سلامت فایل بررسی می‌گردد.\n\n"
+            "برای لغو، <code>انصراف</code> را ارسال کنید.",
+        )
+        return True
+
     return True
 
 
@@ -1219,6 +1230,35 @@ async def handle_admin_message(db: Session, api: TelegramBotAPI, message: dict[s
     if text in ("/cancel", "انصراف"):
         clear_session(db, chat_id)
         await show_admin_menu(db, api, chat_id)
+        return True
+
+    # Restore backup document FSM
+    if state == "adm_restore_wait_file":
+        doc = message.get("document")
+        if not doc or not doc.get("file_id"):
+            await api.send_message(chat_id, "⚠️ لطفاً فایل بکاپ (<code>.db.gz</code> یا <code>.db</code>) را به صورت فایل (Document) ارسال یا فوروارد کنید (یا <code>انصراف</code> بزنید).")
+            return True
+        fname = str(doc.get("file_name") or "telegram_backup.db.gz")
+        await api.send_message(chat_id, f"⏳ در حال دریافت و اعتبارسنجی فایل <code>{fname}</code> ...")
+        try:
+            raw = await api.download_file_bytes(str(doc["file_id"]))
+            result = restore_sqlite_backup_bytes(raw, filename=fname)
+            clear_session(db, chat_id)
+            st = result.get("stats") or {}
+            await api.send_message(
+                chat_id,
+                (
+                    f"✅ <b>بازیابی دیتابیس با موفقیت انجام شد!</b>\n\n"
+                    f"📦 فایل: <code>{fname}</code>\n"
+                    f"👥 کاربران: <b>{st.get('clients', 0)}</b>\n"
+                    f"💳 تراکنش‌ها: <b>{st.get('transactions', 0)}</b>\n"
+                    f"🏷 پلن‌ها: <b>{st.get('plans', 0)}</b>\n"
+                    f"🤝 نمایندگان: <b>{st.get('resellers', 0)}</b>\n"
+                    f"🛡 بکاپ امنیتی قبلی: <code>{result.get('safety_backup') or '—'}</code>"
+                ),
+            )
+        except Exception as exc:
+            await api.send_message(chat_id, f"❌ خطا در بازیابی بکاپ:\n<code>{exc}</code>")
         return True
 
     # Expense FSM

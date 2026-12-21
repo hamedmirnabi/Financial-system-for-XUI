@@ -526,7 +526,10 @@ window.loadSettingsExtensions = async function loadSettingsExtensions() {
               (f) => `<tr>
                 <td dir="ltr">${esc(f.filename)}</td>
                 <td class="num">${(f.size_bytes / 1024).toFixed(1)} KB</td>
-                <td><button class="btn btn-secondary btn-sm" onclick="downloadBackupFile('${esc(f.filename)}')">دانلود</button></td>
+                <td style="display:flex;gap:6px;flex-wrap:wrap;">
+                  <button class="btn btn-secondary btn-sm" onclick="downloadBackupFile('${esc(f.filename)}')">دانلود</button>
+                  <button class="btn btn-danger btn-sm" onclick="restoreLocalBackupFile('${esc(f.filename)}')">بازیابی</button>
+                </td>
               </tr>`
             )
             .join("")
@@ -735,6 +738,56 @@ document.getElementById("btn-run-backup-now")?.addEventListener("click", async (
     loadSettingsExtensions();
   } catch (err) {
     toast(err.message, "error");
+  }
+});
+
+window.restoreLocalBackupFile = async function restoreLocalBackupFile(filename) {
+  if (!confirm(`آیا مطمئن هستید؟ دیتابیس فعلی با بکاپ «${filename}» جایگزین می‌شود (یک بکاپ امنیتی قبل از جایگزینی گرفته خواهد شد).`)) {
+    return;
+  }
+  try {
+    const res = await api(`/api/backups/restore/${encodeURIComponent(filename)}`, { method: "POST" });
+    const st = res.stats || {};
+    toast(`بازیابی موفق! (${st.clients || 0} کاربر، ${st.transactions || 0} تراکنش). صفحه بارگذاری مجدد می‌شود...`);
+    setTimeout(() => window.location.reload(), 1400);
+  } catch (err) {
+    toast(err.message, "error");
+  }
+};
+
+document.getElementById("btn-restore-backup-upload")?.addEventListener("click", async (e) => {
+  const input = document.getElementById("backup-restore-file");
+  const file = input?.files?.[0];
+  if (!file) {
+    toast("ابتدا فایل بکاپ (.db.gz یا .db) را انتخاب کنید.", "error");
+    return;
+  }
+  if (!confirm(`آیا مطمئن هستید؟ دیتابیس فعلی با فایل «${file.name}» جایگزین می‌شود (بکاپ امنیتی قبل از جایگزینی گرفته می‌شود).`)) {
+    return;
+  }
+  const btn = e.currentTarget;
+  const orig = btn.textContent;
+  btn.disabled = true;
+  btn.textContent = "در حال بازیابی...";
+  try {
+    const form = new FormData();
+    form.append("file", file);
+    const resp = await fetch("/api/backups/restore", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${state.token}` },
+      body: form,
+    });
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok) throw new Error(data.detail || "خطا در بازیابی فایل بکاپ");
+    const st = data.stats || {};
+    toast(`بازیابی با موفقیت انجام شد! (${st.clients || 0} کاربر، ${st.transactions || 0} تراکنش). صفحه رفرش می‌شود...`);
+    if (input) input.value = "";
+    setTimeout(() => window.location.reload(), 1500);
+  } catch (err) {
+    toast(err.message, "error");
+  } finally {
+    btn.disabled = false;
+    btn.textContent = orig;
   }
 });
 

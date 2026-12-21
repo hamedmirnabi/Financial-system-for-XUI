@@ -188,3 +188,30 @@ class TelegramBotAPI:
 
     async def get_chat_member(self, channel: str, user_id: str | int) -> dict[str, Any]:
         return await self._call("getChatMember", {"chat_id": channel, "user_id": int(user_id)})
+
+    async def download_file_bytes(self, file_id: str) -> bytes:
+        meta = await self._call("getFile", {"file_id": file_id})
+        if not meta.get("ok"):
+            raise RuntimeError(f"خطا در دریافت مسیر فایل از تلگرام: {meta.get('description', 'نامشخص')}")
+        file_path = str((meta.get("result") or {}).get("file_path") or "").strip()
+        if not file_path:
+            raise RuntimeError("مسیر فایل از تلگرام دریافت نشد.")
+        url = f"https://api.telegram.org/file/bot{self.bot_token}/{file_path}"
+        last_err = ""
+        for pxy in self._candidate_proxies():
+            try:
+                kwargs: dict[str, Any] = {"timeout": 60.0}
+                if pxy:
+                    kwargs["proxy"] = pxy
+                async with httpx.AsyncClient(**kwargs) as client:
+                    resp = await client.get(url)
+                if resp.status_code == 200:
+                    self._working_proxy = pxy
+                    self._proxy_resolved = True
+                    return resp.content
+                last_err = f"HTTP {resp.status_code}"
+            except Exception as exc:
+                last_err = str(exc)
+                self._proxy_resolved = False
+        raise RuntimeError(f"دانلود فایل از تلگرام ناموفق بود: {last_err}")
+

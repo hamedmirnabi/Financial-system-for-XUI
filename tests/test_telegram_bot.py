@@ -325,3 +325,37 @@ def test_admin_panel_expense_unpaid_reseller_inbounds_and_nodes(bot_env, monkeyp
         assert api.documents[0]["file"].endswith(".db.gz")
 
     asyncio.run(scenario())
+
+
+def test_backup_restore_validation_and_recovery(bot_env, monkeypatch):
+    from app.services.backup_service import create_sqlite_backup, restore_sqlite_backup_bytes
+
+    db, _api, tmp_path = bot_env
+    import app.services.backup_service as bkp_mod
+    monkeypatch.setattr(bkp_mod, "BACKUP_DIR", tmp_path / "backups")
+
+    # Seed a distinctive expense, take backup, then delete it and restore!
+    db.add(Expense(title="هزینه تست بازیابی", category="server", amount=999000.0, currency="تومان"))
+    db.commit()
+
+    bkp = create_sqlite_backup(backup_dir=tmp_path / "backups")
+    raw_gz = Path(bkp["path"]).read_bytes()
+
+    # Delete the expense to simulate data loss
+    db.query(Expense).filter(Expense.title == "هزینه تست بازیابی").delete()
+    db.commit()
+    assert db.query(Expense).filter(Expense.title == "هزینه تست بازیابی").first() is None
+
+    # Corrupt file must be rejected safely
+    with pytest.raises(ValueError):
+        restore_sqlite_backup_bytes(b"not a valid sqlite file at all" * 10, filename="bad.db")
+
+    # Valid .db.gz restores the lost expense and creates a pre-restore safety backup
+    res = restore_sqlite_backup_bytes(raw_gz, filename=bkp["filename"], backup_dir=tmp_path / "backups")
+    assert res["ok"] is True
+    assert res["safety_backup"].endswith(".db.gz")
+    db.expire_all()
+    restored = db.query(Expense).filter(Expense.title == "هزینه تست بازیابی").first()
+    assert restored is not None
+    assert restored.amount == 999000.0
+

@@ -4,7 +4,7 @@ import json
 from datetime import datetime, timezone
 from pathlib import Path
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, UploadFile
 from fastapi.responses import FileResponse
 from sqlalchemy.orm import Session
 
@@ -17,6 +17,8 @@ from app.services.backup_service import (
     BACKUP_DIR,
     create_sqlite_backup,
     list_local_backups,
+    restore_local_backup,
+    restore_sqlite_backup_bytes,
     upload_backup_to_telegram,
 )
 from app.services.notification_service import (
@@ -198,6 +200,31 @@ def download_backup(
     if not file_path.exists():
         raise HTTPException(status_code=404, detail="فایل بکاپ یافت نشد.")
     return FileResponse(str(file_path), media_type="application/gzip", filename=safe_name)
+
+
+@router.post("/api/backups/restore")
+async def upload_and_restore_backup(
+    file: UploadFile = File(...),
+    _admin: AdminUser = Depends(require_super_admin),
+) -> dict:
+    raw = await file.read()
+    try:
+        return restore_sqlite_backup_bytes(raw, filename=file.filename or "uploaded.db.gz")
+    except (ValueError, RuntimeError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.post("/api/backups/restore/{filename}")
+def restore_existing_local_backup(
+    filename: str,
+    _admin: AdminUser = Depends(require_super_admin),
+) -> dict:
+    try:
+        return restore_local_backup(filename)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except (ValueError, RuntimeError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 # --- 4. Notification, Backup & Abuse Threshold Settings ---
