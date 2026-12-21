@@ -733,3 +733,156 @@ function initTxCollapsibleFilters() {
 initResponsiveTableCards();
 initTxCollapsibleFilters();
 
+// --- 8. Modern Animated Custom Dropdowns (.wd-select) for all <select> ---
+let _activeDropdownMenu = null;
+let _activeDropdownWrapper = null;
+
+function closeActiveDropdown() {
+  if (_activeDropdownMenu) {
+    _activeDropdownMenu.classList.remove("open");
+    _activeDropdownMenu.remove();
+    _activeDropdownMenu = null;
+  }
+  if (_activeDropdownWrapper) {
+    _activeDropdownWrapper.classList.remove("open");
+    _activeDropdownWrapper = null;
+  }
+}
+
+function syncCustomSelectLabel(selectEl, labelEl) {
+  const opt = selectEl.options[selectEl.selectedIndex];
+  labelEl.textContent = opt ? opt.textContent : "انتخاب...";
+}
+
+function enhanceSelectElement(selectEl) {
+  if (!selectEl || selectEl.dataset.wdEnhanced === "1" || selectEl.multiple) return;
+  selectEl.dataset.wdEnhanced = "1";
+
+  const wrapper = document.createElement("div");
+  wrapper.className = "wd-select";
+  selectEl.parentNode.insertBefore(wrapper, selectEl);
+  wrapper.appendChild(selectEl);
+  selectEl.classList.add("wd-select-native");
+  selectEl.tabIndex = -1;
+
+  const trigger = document.createElement("button");
+  trigger.type = "button";
+  trigger.className = "wd-select-trigger";
+  trigger.innerHTML = `
+    <span class="wd-select-label"></span>
+    <svg class="wd-select-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+      <polyline points="6 9 12 15 18 9"></polyline>
+    </svg>
+  `;
+  const labelEl = trigger.querySelector(".wd-select-label");
+  wrapper.appendChild(trigger);
+
+  const sync = () => syncCustomSelectLabel(selectEl, labelEl);
+  sync();
+
+  // Keep label synced when options or value change dynamically
+  selectEl.addEventListener("change", sync);
+  const optObs = new MutationObserver(sync);
+  optObs.observe(selectEl, { childList: true, subtree: true, attributes: true });
+
+  trigger.addEventListener("click", (e) => {
+    e.stopPropagation();
+    if (_activeDropdownWrapper === wrapper) {
+      closeActiveDropdown();
+      return;
+    }
+    closeActiveDropdown();
+
+    const menu = document.createElement("div");
+    menu.className = "wd-select-menu open";
+
+    Array.from(selectEl.options).forEach((opt, idx) => {
+      const item = document.createElement("button");
+      item.type = "button";
+      item.className = `wd-select-option${idx === selectEl.selectedIndex ? " selected" : ""}`;
+      item.disabled = opt.disabled;
+      item.innerHTML = `
+        <span>${esc(opt.textContent)}</span>
+        <svg class="wd-select-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+          <polyline points="20 6 9 17 4 12"></polyline>
+        </svg>
+      `;
+      item.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        if (opt.disabled) return;
+        selectEl.selectedIndex = idx;
+        selectEl.value = opt.value;
+        sync();
+        selectEl.dispatchEvent(new Event("change", { bubbles: true }));
+        closeActiveDropdown();
+      });
+      menu.appendChild(item);
+    });
+
+    document.body.appendChild(menu);
+    const rect = trigger.getBoundingClientRect();
+    const menuW = Math.max(rect.width, 180);
+    menu.style.width = `${Math.min(menuW, window.innerWidth - 24)}px`;
+
+    const spaceBelow = window.innerHeight - rect.bottom - 12;
+    const menuH = Math.min(menu.scrollHeight || 220, 260);
+    if (spaceBelow < menuH && rect.top > menuH) {
+      menu.style.top = `${Math.max(8, rect.top - menuH - 6)}px`;
+    } else {
+      menu.style.top = `${rect.bottom + 6}px`;
+    }
+    const leftPos = Math.max(12, Math.min(rect.left, window.innerWidth - menuW - 12));
+    menu.style.left = `${leftPos}px`;
+
+    wrapper.classList.add("open");
+    _activeDropdownMenu = menu;
+    _activeDropdownWrapper = wrapper;
+  });
+}
+
+function initCustomDropdowns() {
+  document.querySelectorAll("select").forEach(enhanceSelectElement);
+  // Watch dynamically injected modals (create client, renew, expense, etc.)
+  const domObs = new MutationObserver((mutations) => {
+    for (const m of mutations) {
+      m.addedNodes.forEach((node) => {
+        if (!(node instanceof Element)) return;
+        if (node.tagName === "SELECT") enhanceSelectElement(node);
+        else node.querySelectorAll?.("select").forEach(enhanceSelectElement);
+      });
+    }
+  });
+  domObs.observe(document.body, { childList: true, subtree: true });
+
+  document.addEventListener("click", closeActiveDropdown);
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") closeActiveDropdown();
+  });
+  window.addEventListener("resize", closeActiveDropdown);
+  document.querySelector(".main-content")?.addEventListener("scroll", closeActiveDropdown, { passive: true });
+}
+
+// --- 9. Smooth Desktop 3D Perspective Tilt & Light Sheen on KPI Cards ---
+function init3DKpiTilt() {
+  if (window.matchMedia("(pointer: coarse)").matches) return;
+  document.querySelectorAll(".kpi-card").forEach((card) => {
+    card.addEventListener("pointermove", (e) => {
+      const r = card.getBoundingClientRect();
+      const px = (e.clientX - r.left) / r.width;
+      const py = (e.clientY - r.top) / r.height;
+      const rotY = (px - 0.5) * 7;
+      const rotX = (0.5 - py) * 7;
+      card.style.setProperty("--mx", `${Math.round(px * 100)}%`);
+      card.style.setProperty("--my", `${Math.round(py * 100)}%`);
+      card.style.transform = `perspective(900px) rotateX(${rotX.toFixed(2)}deg) rotateY(${rotY.toFixed(2)}deg) translateY(-4px)`;
+    });
+    card.addEventListener("pointerleave", () => {
+      card.style.transform = "";
+    });
+  });
+}
+
+initCustomDropdowns();
+init3DKpiTilt();
+
+
