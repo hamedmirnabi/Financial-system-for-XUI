@@ -299,9 +299,8 @@ class XUIClient(BaseXUIClient):
     ) -> tuple[list[RemoteClient], str]:
         from urllib.parse import quote
 
-        payload: dict[str, Any] = {
+        client_obj: dict[str, Any] = {
             "email": email.strip(),
-            "inboundIds": [int(i) for i in inbound_ids],
             "totalGB": int(total_bytes),
             "expiryTime": int(expiry_time_ms),
             "limitIp": int(limit_ip),
@@ -312,15 +311,20 @@ class XUIClient(BaseXUIClient):
             "tgId": int(tg_id) if str(tg_id).strip().isdigit() else (str(tg_id).strip() or 0),
         }
         if hwid_limit:
-            payload["hwidLimit"] = int(hwid_limit)
+            client_obj["hwidLimit"] = int(hwid_limit)
         if client_uuid.strip():
-            payload["id"] = client_uuid.strip()
+            client_obj["id"] = client_uuid.strip()
         if password.strip():
-            payload["password"] = password.strip()
+            client_obj["password"] = password.strip()
         if sub_id.strip():
-            payload["subId"] = sub_id.strip()
+            client_obj["subId"] = sub_id.strip()
         if hysteria_auth.strip():
-            payload["auth"] = hysteria_auth.strip()
+            client_obj["auth"] = hysteria_auth.strip()
+
+        payload: dict[str, Any] = {
+            "client": client_obj,
+            "inboundIds": [int(i) for i in inbound_ids],
+        }
 
         await self._request("POST", "/panel/api/clients/add", json_body=payload)
 

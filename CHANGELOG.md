@@ -4,6 +4,12 @@
 
 ---
 
+## [v5.0.3] — رفع خطای `client email is required` هنگام ساخت کاربر روی 3x-ui
+- **اصلاح ساختار JSON درخواست `POST /panel/api/clients/add` (`app/services/xui_client.py`):**
+  - قرار دادن فیلدهای کاربر داخل کلید `"client": { ... }` در کنار `"inboundIds": [...]` مطابق با ساختار رسمی `3x-ui v3.x` تا ساخت کاربر چه از ربات تلگرام (خرید/تست/پنل مدیریت) و چه از پنل وب بدون خطا انجام شود.
+
+---
+
 ## [v5.0.2] — رفع خطای پارامتر ورودی `TelegramBotAPI` هنگام اجرای سرویس `xui-bot`
 - **اصلاح نام پارامتر `bot_token` در `app/bot/runner.py`:**
   - رفع خطای `TypeError: TelegramBotAPI.__init__() got an unexpected keyword argument 'token'` هنگام شروع سرویس `xui-bot`.
