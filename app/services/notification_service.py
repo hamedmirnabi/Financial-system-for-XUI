@@ -53,17 +53,19 @@ def get_notification_config(db: Session) -> dict[str, Any]:
     }
 
 
-async def send_telegram_message(
+async def send_telegram_message_detailed(
     bot_token: str,
     chat_id: str,
     text: str,
     *,
     parse_mode: str = "HTML",
-) -> bool:
+) -> tuple[bool, str]:
     token = (bot_token or "").strip()
     cid = str(chat_id or "").strip()
-    if not token or not cid:
-        return False
+    if not token:
+        return False, "توکن ربات تلگرام وارد نشده است."
+    if not cid:
+        return False, "شناسه چت (Chat ID) وارد نشده است."
     url = f"https://api.telegram.org/bot{token}/sendMessage"
     try:
         async with httpx.AsyncClient(timeout=15.0) as client:
@@ -76,13 +78,38 @@ async def send_telegram_message(
                     "disable_web_page_preview": True,
                 },
             )
-            if resp.status_code == 200 and resp.json().get("ok"):
-                return True
-            logger.warning("Telegram sendMessage failed (%s): %s", resp.status_code, resp.text[:200])
-            return False
+            try:
+                body = resp.json()
+            except Exception:
+                body = {}
+            if resp.status_code == 200 and body.get("ok"):
+                return True, "ok"
+            desc = body.get("description") or resp.text[:200] or f"HTTP {resp.status_code}"
+            logger.warning("Telegram sendMessage failed (%s): %s", resp.status_code, desc)
+            if "chat not found" in desc.lower():
+                return False, f"تلگرام: چت یافت نشد ({desc}). ابتدا به ربات /start بفرستید یا ربات را ادمین کانال کنید و Chat ID عددی صحیح وارد کنید."
+            if "unauthorized" in desc.lower():
+                return False, f"تلگرام: توکن ربات نامعتبر است ({desc})."
+            if "blocked" in desc.lower():
+                return False, f"تلگرام: ربات توسط کاربر بلاک شده است ({desc})."
+            return False, f"خطای تلگرام ({resp.status_code}): {desc}"
+    except httpx.TimeoutException:
+        logger.warning("Telegram sendMessage timeout")
+        return False, "اتصال به api.telegram.org تایم‌اوت شد (اگر سرور داخل ایران است، دسترسی مستقیم به تلگرام مسدود است)."
     except Exception as exc:
         logger.warning("Telegram sendMessage error: %s", exc)
-        return False
+        return False, f"خطای شبکه در اتصال به تلگرام: {exc}"
+
+
+async def send_telegram_message(
+    bot_token: str,
+    chat_id: str,
+    text: str,
+    *,
+    parse_mode: str = "HTML",
+) -> bool:
+    ok, _detail = await send_telegram_message_detailed(bot_token, chat_id, text, parse_mode=parse_mode)
+    return ok
 
 
 async def send_webhook_event(webhook_url: str, event: str, payload: dict[str, Any]) -> bool:

@@ -295,9 +295,9 @@ async def _run_sync_cycle_locked(db: Session, xui_client: BaseXUIClient) -> Sync
             primary = remote_group[0]
             native_grp = next((r.native_group for r in remote_group if r.native_group), "")
             group_match = _resolve_client_group(db, primary.email, native_grp, rules)
+            old_group = old_by_email.get(norm_email)
 
             if not is_baseline and norm_email not in recent_panel_emails:
-                old_group = old_by_email.get(norm_email)
                 new_expiry_ms = _aggregate_expiry_ms([r.expiry_time_ms for r in remote_group])
                 new_total_bytes = max((r.total_bytes for r in remote_group), default=0)
                 new_used_bytes = max((r.used_bytes for r in remote_group), default=0)
@@ -431,19 +431,19 @@ async def _run_sync_cycle_locked(db: Session, xui_client: BaseXUIClient) -> Sync
                     usage_row = (
                         db.query(ClientUsageDaily)
                         .filter(
-                            ClientUsageDaily.email == primary_remote.email,
+                            ClientUsageDaily.email == primary.email,
                             ClientUsageDaily.date_str == today_str,
                         )
                         .first()
                     )
                     ips: list[str] = []
                     try:
-                        ips = await xui_client.get_client_ips(primary_remote.email)
+                        ips = await xui_client.get_client_ips(primary.email)
                     except Exception:
                         ips = []
                     if usage_row is None:
                         usage_row = ClientUsageDaily(
-                            email=primary_remote.email,
+                            email=primary.email,
                             date_str=today_str,
                             used_bytes_delta=delta_bytes,
                             distinct_ips_count=len(set(ips)),

@@ -245,19 +245,38 @@ def update_automation_settings(
 
 @router.post("/api/settings/automation/test-telegram")
 async def test_telegram_alert(
+    request: Request,
     admin: AdminUser = Depends(require_super_admin),
     db: Session = Depends(get_db),
 ) -> dict:
+    from app.services.notification_service import send_telegram_message_detailed
+
     cfg = get_notification_config(db)
-    if not cfg["tg_bot_token"] or not cfg["tg_admin_chat_id"]:
-        raise HTTPException(status_code=400, detail="ابتدا توکن ربات تلگرام و شناسه چت ادمین را ذخیره کنید.")
-    ok = await send_telegram_message(
-        cfg["tg_bot_token"],
-        cfg["tg_admin_chat_id"],
+    token = cfg["tg_bot_token"]
+    chat_id = cfg["tg_admin_chat_id"]
+
+    # Allow testing directly with unsaved form values if provided
+    try:
+        body = await request.json()
+        if isinstance(body, dict):
+            req_tok = str(body.get("tg_bot_token") or "").strip()
+            req_cid = str(body.get("tg_admin_chat_id") or "").strip()
+            if req_tok and "..." not in req_tok and req_tok != "***":
+                token = req_tok
+            if req_cid:
+                chat_id = req_cid
+    except Exception:
+        pass
+
+    if not token or not chat_id:
+        raise HTTPException(status_code=400, detail="ابتدا توکن ربات تلگرام و شناسه چت ادمین را وارد و ذخیره کنید.")
+    ok, detail = await send_telegram_message_detailed(
+        token,
+        chat_id,
         f"✅ اتصال ربات تلگرام <b>WarpDrive</b> با موفقیت تست شد (توسط {admin.username}).",
     )
     if not ok:
-        raise HTTPException(status_code=502, detail="ارسال پیام تست به تلگرام ناموفق بود. توکن و Chat ID را بررسی کنید.")
+        raise HTTPException(status_code=502, detail=detail)
     return {"ok": True}
 
 

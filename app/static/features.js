@@ -582,12 +582,25 @@ document.getElementById("btn-save-automation")?.addEventListener("click", async 
   }
 });
 
-document.getElementById("btn-test-tg")?.addEventListener("click", async () => {
+document.getElementById("btn-test-tg")?.addEventListener("click", async (e) => {
+  const btn = e.currentTarget;
+  const origText = btn.textContent;
+  btn.disabled = true;
+  btn.textContent = "در حال ارسال...";
   try {
-    await api("/api/settings/automation/test-telegram", { method: "POST" });
+    await api("/api/settings/automation/test-telegram", {
+      method: "POST",
+      body: {
+        tg_bot_token: (document.getElementById("cfg-tg-token")?.value || "").trim(),
+        tg_admin_chat_id: (document.getElementById("cfg-tg-admin-chat")?.value || "").trim(),
+      },
+    });
     toast("پیام تست با موفقیت به تلگرام ارسال شد.");
   } catch (err) {
     toast(err.message, "error");
+  } finally {
+    btn.disabled = false;
+    btn.textContent = origText;
   }
 });
 
