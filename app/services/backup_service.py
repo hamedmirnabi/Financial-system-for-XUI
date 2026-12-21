@@ -89,27 +89,46 @@ def list_local_backups(backup_dir: Path | None = None) -> list[dict[str, Any]]:
     ]
 
 
-async def upload_backup_to_telegram(bot_token: str, chat_id: str, file_path: Path, caption: str = "") -> bool:
+async def upload_backup_to_telegram(
+    bot_token: str,
+    chat_id: str,
+    file_path: Path,
+    caption: str = "",
+    proxy_url: str = "",
+) -> bool:
+    from app.services.notification_service import normalize_proxy_url
+
     token = (bot_token or "").strip()
     cid = str(chat_id or "").strip()
     if not token or not cid or not file_path.exists():
         return False
     url = f"https://api.telegram.org/bot{token}/sendDocument"
-    try:
-        async with httpx.AsyncClient(timeout=60.0) as client:
-            with open(file_path, "rb") as fh:
-                resp = await client.post(
-                    url,
-                    data={"chat_id": cid, "caption": caption or f"بکاپ دیتابیس WarpDrive ({file_path.name})"},
-                    files={"document": (file_path.name, fh, "application/gzip")},
-                )
-            if resp.status_code == 200 and resp.json().get("ok"):
-                return True
-            logger.warning("Telegram backup upload failed (%s): %s", resp.status_code, resp.text[:200])
-            return False
-    except Exception as exc:
-        logger.warning("Telegram backup upload error: %s", exc)
-        return False
+    norm_proxy = normalize_proxy_url(proxy_url)
+    candidates: list[str | None] = [norm_proxy] if norm_proxy else [None]
+    if norm_proxy.startswith("http://"):
+        candidates.append("socks5://" + norm_proxy[len("http://"):])
+    elif norm_proxy.startswith("socks5://"):
+        candidates.append("http://" + norm_proxy[len("socks5://"):])
+
+    for pxy in candidates:
+        try:
+            client_kwargs: dict[str, Any] = {"timeout": 60.0}
+            if pxy:
+                client_kwargs["proxy"] = pxy
+            async with httpx.AsyncClient(**client_kwargs) as client:
+                with open(file_path, "rb") as fh:
+                    resp = await client.post(
+                        url,
+                        data={"chat_id": cid, "caption": caption or f"بکاپ دیتابیس WarpDrive ({file_path.name})"},
+                        files={"document": (file_path.name, fh, "application/gzip")},
+                    )
+                if resp.status_code == 200 and resp.json().get("ok"):
+                    return True
+                logger.warning("Telegram backup upload failed (%s): %s", resp.status_code, resp.text[:200])
+                return False
+        except Exception as exc:
+            logger.warning("Telegram backup upload error (proxy=%s): %s", bool(pxy), exc)
+    return False
 
 
 async def run_scheduled_backup_if_due(db: Session) -> dict[str, Any] | None:
@@ -138,6 +157,7 @@ async def run_scheduled_backup_if_due(db: Session) -> dict[str, Any] | None:
             tg_chat,
             Path(info["path"]),
             caption=f"🗄 بکاپ خودکار دیتابیس مالی WarpDrive\nفایل: {info['filename']}",
+            proxy_url=cfg["tg_proxy_url"],
         )
     info["telegram_sent"] = sent_tg
 

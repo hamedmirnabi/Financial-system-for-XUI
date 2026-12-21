@@ -18,11 +18,40 @@ LOW_TRAFFIC_MIN_BYTES = 200 * 1024 * 1024  # 200 MB
 ALERT_COOLDOWN_HOURS = 24
 
 
+def normalize_proxy_url(raw: str) -> str:
+    """Safely normalize an HTTP/SOCKS5 proxy URL, encoding special chars like '@' in passwords."""
+    from urllib.parse import quote
+
+    s = (raw or "").strip()
+    if not s:
+        return ""
+    if "://" not in s:
+        s = f"http://{s}"
+    scheme, rest = s.split("://", 1)
+    scheme = scheme.lower()
+    if "@" in rest:
+        auth_part, host_part = rest.rsplit("@", 1)
+        if ":" in auth_part:
+            user, pwd = auth_part.split(":", 1)
+            # Only encode if not already percent-encoded
+            if "%" not in user:
+                user = quote(user, safe="")
+            if "%" not in pwd:
+                pwd = quote(pwd, safe="")
+            return f"{scheme}://{user}:{pwd}@{host_part}"
+        return f"{scheme}://{quote(auth_part, safe='')}@{host_part}"
+    return f"{scheme}://{rest}"
+
+
 def get_notification_config(db: Session) -> dict[str, Any]:
+    from app.config import get_settings
+
+    settings = get_settings()
     keys = [
         "tg_bot_token",
         "tg_admin_chat_id",
         "tg_backup_chat_id",
+        "tg_proxy_url",
         "tg_alerts_enabled",
         "tg_welcome_enabled",
         "webhook_url",
@@ -41,6 +70,7 @@ def get_notification_config(db: Session) -> dict[str, Any]:
         "tg_bot_token": rows.get("tg_bot_token", ""),
         "tg_admin_chat_id": rows.get("tg_admin_chat_id", ""),
         "tg_backup_chat_id": rows.get("tg_backup_chat_id", ""),
+        "tg_proxy_url": rows.get("tg_proxy_url", "") or settings.tg_proxy_url,
         "tg_alerts_enabled": rows.get("tg_alerts_enabled", "false").lower() == "true",
         "tg_welcome_enabled": rows.get("tg_welcome_enabled", "true").lower() == "true",
         "webhook_url": rows.get("webhook_url", ""),
@@ -59,6 +89,7 @@ async def send_telegram_message_detailed(
     text: str,
     *,
     parse_mode: str = "HTML",
+    proxy_url: str = "",
 ) -> tuple[bool, str]:
     token = (bot_token or "").strip()
     cid = str(chat_id or "").strip()
@@ -67,38 +98,53 @@ async def send_telegram_message_detailed(
     if not cid:
         return False, "شناسه چت (Chat ID) وارد نشده است."
     url = f"https://api.telegram.org/bot{token}/sendMessage"
-    try:
-        async with httpx.AsyncClient(timeout=15.0) as client:
-            resp = await client.post(
-                url,
-                json={
-                    "chat_id": cid,
-                    "text": text,
-                    "parse_mode": parse_mode,
-                    "disable_web_page_preview": True,
-                },
-            )
-            try:
-                body = resp.json()
-            except Exception:
-                body = {}
-            if resp.status_code == 200 and body.get("ok"):
-                return True, "ok"
-            desc = body.get("description") or resp.text[:200] or f"HTTP {resp.status_code}"
-            logger.warning("Telegram sendMessage failed (%s): %s", resp.status_code, desc)
-            if "chat not found" in desc.lower():
-                return False, f"تلگرام: چت یافت نشد ({desc}). ابتدا به ربات /start بفرستید یا ربات را ادمین کانال کنید و Chat ID عددی صحیح وارد کنید."
-            if "unauthorized" in desc.lower():
-                return False, f"تلگرام: توکن ربات نامعتبر است ({desc})."
-            if "blocked" in desc.lower():
-                return False, f"تلگرام: ربات توسط کاربر بلاک شده است ({desc})."
-            return False, f"خطای تلگرام ({resp.status_code}): {desc}"
-    except httpx.TimeoutException:
-        logger.warning("Telegram sendMessage timeout")
-        return False, "اتصال به api.telegram.org تایم‌اوت شد (اگر سرور داخل ایران است، دسترسی مستقیم به تلگرام مسدود است)."
-    except Exception as exc:
-        logger.warning("Telegram sendMessage error: %s", exc)
-        return False, f"خطای شبکه در اتصال به تلگرام: {exc}"
+    norm_proxy = normalize_proxy_url(proxy_url)
+
+    # Build candidate proxy list (auto-fallback between http and socks5 if first transport fails)
+    candidates: list[str | None] = [norm_proxy] if norm_proxy else [None]
+    if norm_proxy.startswith("http://"):
+        candidates.append("socks5://" + norm_proxy[len("http://"):])
+    elif norm_proxy.startswith("socks5://"):
+        candidates.append("http://" + norm_proxy[len("socks5://"):])
+
+    last_err = "خطای ناشناخته در اتصال به تلگرام"
+    for pxy in candidates:
+        try:
+            client_kwargs: dict[str, Any] = {"timeout": 15.0}
+            if pxy:
+                client_kwargs["proxy"] = pxy
+            async with httpx.AsyncClient(**client_kwargs) as client:
+                resp = await client.post(
+                    url,
+                    json={
+                        "chat_id": cid,
+                        "text": text,
+                        "parse_mode": parse_mode,
+                        "disable_web_page_preview": True,
+                    },
+                )
+                try:
+                    body = resp.json()
+                except Exception:
+                    body = {}
+                if resp.status_code == 200 and body.get("ok"):
+                    return True, "ok"
+                desc = body.get("description") or resp.text[:200] or f"HTTP {resp.status_code}"
+                logger.warning("Telegram sendMessage failed (%s): %s", resp.status_code, desc)
+                if "chat not found" in desc.lower():
+                    return False, f"تلگرام: چت یافت نشد ({desc}). ابتدا به ربات /start بفرستید یا ربات را ادمین کانال کنید و Chat ID عددی صحیح وارد کنید."
+                if "unauthorized" in desc.lower():
+                    return False, f"تلگرام: توکن ربات نامعتبر است ({desc})."
+                if "blocked" in desc.lower():
+                    return False, f"تلگرام: ربات توسط کاربر بلاک شده است ({desc})."
+                return False, f"خطای تلگرام ({resp.status_code}): {desc}"
+        except httpx.TimeoutException:
+            last_err = "اتصال به api.telegram.org تایم‌اوت شد (پروکسی تلگرام یا دسترسی شبکه را بررسی کنید)."
+            logger.warning("Telegram sendMessage timeout (proxy=%s)", bool(pxy))
+        except Exception as exc:
+            last_err = f"خطای شبکه در اتصال به تلگرام: {exc}"
+            logger.warning("Telegram sendMessage error (proxy=%s): %s", bool(pxy), exc)
+    return False, last_err
 
 
 async def send_telegram_message(
@@ -107,8 +153,11 @@ async def send_telegram_message(
     text: str,
     *,
     parse_mode: str = "HTML",
+    proxy_url: str = "",
 ) -> bool:
-    ok, _detail = await send_telegram_message_detailed(bot_token, chat_id, text, parse_mode=parse_mode)
+    ok, _detail = await send_telegram_message_detailed(
+        bot_token, chat_id, text, parse_mode=parse_mode, proxy_url=proxy_url
+    )
     return ok
 
 
@@ -152,7 +201,9 @@ async def notify_client_welcome(
 
     sent = False
     if cfg["tg_bot_token"] and target_chat:
-        sent = await send_telegram_message(cfg["tg_bot_token"], target_chat, text)
+        sent = await send_telegram_message(
+            cfg["tg_bot_token"], target_chat, text, proxy_url=cfg["tg_proxy_url"]
+        )
     if cfg["webhook_url"]:
         await send_webhook_event(
             cfg["webhook_url"],
@@ -208,7 +259,9 @@ async def run_alert_checks(db: Session) -> dict[str, int]:
                     f"حجم باقی‌مانده: <b>{rem_mb} MB</b> از {tot_gb} GB"
                 )
                 if cfg["tg_bot_token"] and target_chat:
-                    await send_telegram_message(cfg["tg_bot_token"], target_chat, msg)
+                    await send_telegram_message(
+                        cfg["tg_bot_token"], target_chat, msg, proxy_url=cfg["tg_proxy_url"]
+                    )
                 if cfg["webhook_url"]:
                     await send_webhook_event(
                         cfg["webhook_url"], "low_traffic", {"email": snap.email, "remaining_mb": rem_mb}
@@ -228,7 +281,9 @@ async def run_alert_checks(db: Session) -> dict[str, int]:
                     f"کمتر از <b>{hrs} ساعت</b> تا پایان اشتراک باقی مانده است."
                 )
                 if cfg["tg_bot_token"] and target_chat:
-                    await send_telegram_message(cfg["tg_bot_token"], target_chat, msg)
+                    await send_telegram_message(
+                        cfg["tg_bot_token"], target_chat, msg, proxy_url=cfg["tg_proxy_url"]
+                    )
                 if cfg["webhook_url"]:
                     await send_webhook_event(
                         cfg["webhook_url"], "expiring_24h", {"email": snap.email, "hours_left": hrs}
@@ -260,7 +315,9 @@ async def run_alert_checks(db: Session) -> dict[str, int]:
                 f"در صورت عدم تسویه، سرویس ظرف ۲۴ ساعت آینده به صورت خودکار غیرفعال می‌شود."
             )
             if cfg["tg_bot_token"] and cfg["tg_admin_chat_id"]:
-                await send_telegram_message(cfg["tg_bot_token"], cfg["tg_admin_chat_id"], msg)
+                await send_telegram_message(
+                    cfg["tg_bot_token"], cfg["tg_admin_chat_id"], msg, proxy_url=cfg["tg_proxy_url"]
+                )
             tx.note = f"{tx.note} [یادآوری پرداخت ارسال شد]".strip()
             counts["unpaid_reminder"] += 1
 

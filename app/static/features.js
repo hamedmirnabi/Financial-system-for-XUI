@@ -488,6 +488,9 @@ window.loadSettingsExtensions = async function loadSettingsExtensions() {
     document.getElementById("cfg-tg-token").value = autoCfg.tg_bot_token || "";
     document.getElementById("cfg-tg-admin-chat").value = autoCfg.tg_admin_chat_id || "";
     document.getElementById("cfg-tg-backup-chat").value = autoCfg.tg_backup_chat_id || "";
+    if (document.getElementById("cfg-tg-proxy")) {
+      document.getElementById("cfg-tg-proxy").value = autoCfg.tg_proxy_url || "";
+    }
     document.getElementById("cfg-portal-base-url").value = autoCfg.portal_base_url || "";
     document.getElementById("cfg-abuse-gb").value = autoCfg.abuse_daily_gb_threshold || 15;
     document.getElementById("cfg-abuse-ips").value = autoCfg.abuse_max_ips_threshold || 3;
@@ -566,6 +569,7 @@ document.getElementById("btn-save-automation")?.addEventListener("click", async 
         tg_bot_token: document.getElementById("cfg-tg-token").value.trim(),
         tg_admin_chat_id: document.getElementById("cfg-tg-admin-chat").value.trim(),
         tg_backup_chat_id: document.getElementById("cfg-tg-backup-chat").value.trim(),
+        tg_proxy_url: (document.getElementById("cfg-tg-proxy")?.value || "").trim(),
         portal_base_url: document.getElementById("cfg-portal-base-url").value.trim(),
         abuse_daily_gb_threshold: Number(document.getElementById("cfg-abuse-gb").value || 15),
         abuse_max_ips_threshold: Number(document.getElementById("cfg-abuse-ips").value || 3),
@@ -593,6 +597,7 @@ document.getElementById("btn-test-tg")?.addEventListener("click", async (e) => {
       body: {
         tg_bot_token: (document.getElementById("cfg-tg-token")?.value || "").trim(),
         tg_admin_chat_id: (document.getElementById("cfg-tg-admin-chat")?.value || "").trim(),
+        tg_proxy_url: (document.getElementById("cfg-tg-proxy")?.value || "").trim(),
       },
     });
     toast("پیام تست با موفقیت به تلگرام ارسال شد.");

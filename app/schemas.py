@@ -484,6 +484,7 @@ class NotificationSettingsUpdate(BaseModel):
     tg_bot_token: str | None = None
     tg_admin_chat_id: str | None = None
     tg_backup_chat_id: str | None = None
+    tg_proxy_url: str | None = None
     tg_alerts_enabled: bool | None = None
     tg_welcome_enabled: bool | None = None
     webhook_url: str | None = None

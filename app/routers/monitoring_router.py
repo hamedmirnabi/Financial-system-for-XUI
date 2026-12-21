@@ -168,6 +168,7 @@ async def run_manual_backup(
                 tg_chat,
                 Path(info["path"]),
                 caption=f"🗄 بکاپ دستی دیتابیس WarpDrive توسط {admin.username}\nفایل: {info['filename']}",
+                proxy_url=cfg["tg_proxy_url"],
             )
     info["telegram_sent"] = tg_sent
     _upsert_setting(db, "auto_backup_last_run", datetime.now(timezone.utc).isoformat(), datetime.now(timezone.utc))
@@ -254,6 +255,7 @@ async def test_telegram_alert(
     cfg = get_notification_config(db)
     token = cfg["tg_bot_token"]
     chat_id = cfg["tg_admin_chat_id"]
+    proxy_url = cfg["tg_proxy_url"]
 
     # Allow testing directly with unsaved form values if provided
     try:
@@ -261,10 +263,13 @@ async def test_telegram_alert(
         if isinstance(body, dict):
             req_tok = str(body.get("tg_bot_token") or "").strip()
             req_cid = str(body.get("tg_admin_chat_id") or "").strip()
+            req_pxy = body.get("tg_proxy_url")
             if req_tok and "..." not in req_tok and req_tok != "***":
                 token = req_tok
             if req_cid:
                 chat_id = req_cid
+            if req_pxy is not None:
+                proxy_url = str(req_pxy).strip()
     except Exception:
         pass
 
@@ -274,6 +279,7 @@ async def test_telegram_alert(
         token,
         chat_id,
         f"✅ اتصال ربات تلگرام <b>WarpDrive</b> با موفقیت تست شد (توسط {admin.username}).",
+        proxy_url=proxy_url,
     )
     if not ok:
         raise HTTPException(status_code=502, detail=detail)

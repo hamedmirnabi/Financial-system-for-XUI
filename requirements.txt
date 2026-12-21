@@ -4,6 +4,7 @@ sqlalchemy==2.0.39
 pydantic==2.10.6
 pydantic-settings==2.8.1
 httpx==0.28.1
+socksio==1.0.0
 bcrypt==4.3.0
 PyJWT==2.10.1
 openpyxl==3.1.5

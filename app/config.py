@@ -43,6 +43,9 @@ class Settings(BaseSettings):
     sync_enabled: bool = True
     sync_interval_seconds: int = 120
 
+    # Telegram Proxy (optional, e.g. http://user:pass@ip:port or socks5://user:pass@ip:port)
+    tg_proxy_url: str = ""
+
 
 @lru_cache
 def get_settings() -> Settings:

@@ -421,7 +421,7 @@ async def _run_sync_cycle_locked(db: Session, xui_client: BaseXUIClient) -> Sync
                                 )
                             )
 
-            # Record daily usage delta for Abuse / Heavy-Usage monitoring
+            # Record daily usage delta for Abuse / Heavy-Usage monitoring (local DB only — 0 extra HTTP calls)
             if not is_baseline and old_group:
                 prev_used = max(s.used_bytes for s in old_group)
                 curr_used = max(r.used_bytes for r in remote_group)
@@ -436,30 +436,18 @@ async def _run_sync_cycle_locked(db: Session, xui_client: BaseXUIClient) -> Sync
                         )
                         .first()
                     )
-                    ips: list[str] = []
-                    try:
-                        ips = await xui_client.get_client_ips(primary.email)
-                    except Exception:
-                        ips = []
                     if usage_row is None:
                         usage_row = ClientUsageDaily(
                             email=primary.email,
                             date_str=today_str,
                             used_bytes_delta=delta_bytes,
-                            distinct_ips_count=len(set(ips)),
-                            ips_json=json.dumps(sorted(set(ips)), ensure_ascii=False),
+                            distinct_ips_count=0,
+                            ips_json="[]",
                             updated_at=now_dt,
                         )
                         db.add(usage_row)
                     else:
                         usage_row.used_bytes_delta = int(usage_row.used_bytes_delta or 0) + delta_bytes
-                        try:
-                            existing_ips = set(json.loads(usage_row.ips_json or "[]"))
-                        except Exception:
-                            existing_ips = set()
-                        merged_ips = sorted(existing_ips | set(ips))
-                        usage_row.distinct_ips_count = len(merged_ips)
-                        usage_row.ips_json = json.dumps(merged_ips, ensure_ascii=False)
                         usage_row.updated_at = now_dt
 
             # Persist/update every inbound snapshot for this user
