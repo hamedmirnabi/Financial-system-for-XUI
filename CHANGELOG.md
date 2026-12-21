@@ -4,6 +4,12 @@
 
 ---
 
+## [v5.0.2] — رفع خطای پارامتر ورودی `TelegramBotAPI` هنگام اجرای سرویس `xui-bot`
+- **اصلاح نام پارامتر `bot_token` در `app/bot/runner.py`:**
+  - رفع خطای `TypeError: TelegramBotAPI.__init__() got an unexpected keyword argument 'token'` هنگام شروع سرویس `xui-bot`.
+
+---
+
 ## [v5.0.1] — اشتراک ایمیج بین xui-billing و xui-bot و پشتیبانی از میرور داکر (رفع خطای 403 Docker Hub)
 - **اشتراک ایمیج محلی و حذف بیلد تکراری (`docker-compose.yml`):**
   - اشتراک ایمیج `xui-billing-xui-billing:latest` بین هر دو سرویس `xui-billing` و `xui-bot` تا بدون نیاز به `--build` و بدون دانلود از Docker Hub سرویس ربات فوراً بالا بیاید.

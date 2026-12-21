@@ -82,7 +82,7 @@ async def run_bot_forever() -> None:
         if api is None or token != active_token or proxy != active_proxy:
             active_token = token
             active_proxy = proxy
-            api = TelegramBotAPI(token=token, proxy_url=proxy)
+            api = TelegramBotAPI(bot_token=token, proxy_url=proxy)
             logger.info("Telegram Bot API client initialized (proxy=%s).", "configured" if proxy else "direct")
 
         try:
