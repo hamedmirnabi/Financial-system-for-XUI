@@ -374,9 +374,8 @@ async def show_plans_menu(
 
     rows: list[list[tuple[str, str]]] = []
     for p in plans[:20]:
-        gb_lbl = f"{int(p.traffic_gb) if float(p.traffic_gb).is_integer() else p.traffic_gb}GB" if p.traffic_gb > 0 else "نامحدود"
         cb = f"buy_plan:{p.id}:{order_type}:{target_email}"
-        rows.append([(f"📦 {p.name} | {p.duration_days} روز / {gb_lbl} — {fmt_money(p.price, p.currency)}", cb)])
+        rows.append([(f"📦 {p.name} — {fmt_money(p.price, p.currency)}", cb)])
     title = f"🔄 <b>تمدید سرویس {target_email}</b>\nپلن مورد نظر را انتخاب کنید:" if order_type == "renew" else "🛒 <b>خرید سرویس جدید</b>\nلطفاً یکی از پلن‌های زیر را انتخاب کنید:"
     await api.send_message(chat_id, title, reply_markup=inline_kb(rows))
 

@@ -210,6 +210,10 @@ def test_customer_purchase_discount_and_admin_approval(bot_env):
         snap = db.query(ClientSnapshot).filter(ClientSnapshot.email == order.created_email).first()
         assert snap is not None
         assert snap.tg_chat_id == str(customer_id)
+        raw_c = json.loads(snap.raw_client_json or "{}")
+        assert order.created_email in str(raw_c.get("subId") or "")
+        assert len(str(raw_c.get("password") or "")) >= 12
+        assert len(str(raw_c.get("auth") or "")) >= 12
 
         # Customer received delivery QR PNG photo (or message) with full https://acc.sadraguard.ir/portal/ URL
         delivered = [
@@ -309,14 +313,18 @@ def test_admin_panel_expense_unpaid_reseller_inbounds_and_nodes(bot_env, monkeyp
         db.refresh(reseller)
         assert reseller.wallet_balance == 750000.0
 
-        # 6. Add a new 3x-ui Node and test health check
+        # 6. Add a new 3x-ui Node step-by-step and test health check
         await process_update(db, api, _cb_update(admin_id, "adm_node_new"))
-        await process_update(db, api, _msg_update(admin_id, "سرور آلمان ۲ | mock://de2 | admin | pass"))
+        await process_update(db, api, _msg_update(admin_id, "سرور آلمان ۲"))
+        await process_update(db, api, _msg_update(admin_id, "mock://de2"))
+        await process_update(db, api, _msg_update(admin_id, "admin"))
+        await process_update(db, api, _msg_update(admin_id, "pass"))
         node = db.query(XuiNode).filter(XuiNode.name == "سرور آلمان ۲").first()
         assert node is not None
         await process_update(db, api, _cb_update(admin_id, f"adm_node_chk:{node.id}"))
         db.refresh(node)
         assert node.last_status == "online"
+        assert node.last_client_count > 0
 
         # 7. Instant SQLite backup to Telegram
         await process_update(db, api, _cb_update(admin_id, "adm_backup_now"))

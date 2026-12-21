@@ -12,6 +12,35 @@ import httpx
 from app.config import Settings, get_settings
 
 BYTES_PER_GB = 1024 * 1024 * 1024
+_ALNUM_LOWER = "abcdefghijklmnopqrstuvwxyz0123456789"
+
+
+def _rand_alnum(length: int = 16) -> str:
+    import secrets
+
+    return "".join(secrets.choice(_ALNUM_LOWER) for _ in range(length))
+
+
+def _build_default_credentials(
+    *,
+    email: str,
+    client_uuid: str = "",
+    password: str = "",
+    sub_id: str = "",
+    hysteria_auth: str = "",
+) -> tuple[str, str, str, str]:
+    """Return (uuid, password, subId, hysteria_auth), auto-filling any empty field.
+
+    subId includes the sanitized username (e.g. `tpkorzs0Lucifer319`).
+    """
+    import uuid as uuid_lib
+
+    gen_uuid = client_uuid.strip() or str(uuid_lib.uuid4())
+    gen_password = password.strip() or _rand_alnum(16)
+    gen_hysteria = hysteria_auth.strip() or _rand_alnum(16)
+    safe_email = "".join(ch for ch in (email or "").strip() if ch.isalnum() or ch in ("_", "-"))[:32]
+    gen_sub = sub_id.strip() or f"{_rand_alnum(8)}{safe_email}"
+    return gen_uuid, gen_password, gen_sub, gen_hysteria
 
 
 @dataclass
@@ -299,8 +328,20 @@ class XUIClient(BaseXUIClient):
     ) -> tuple[list[RemoteClient], str]:
         from urllib.parse import quote
 
+        gen_uuid, gen_password, gen_sub, gen_hysteria = _build_default_credentials(
+            email=email,
+            client_uuid=client_uuid,
+            password=password,
+            sub_id=sub_id,
+            hysteria_auth=hysteria_auth,
+        )
+
         client_obj: dict[str, Any] = {
             "email": email.strip(),
+            "id": gen_uuid,
+            "password": gen_password,
+            "subId": gen_sub,
+            "auth": gen_hysteria,
             "totalGB": int(total_bytes),
             "expiryTime": int(expiry_time_ms),
             "limitIp": int(limit_ip),
@@ -312,14 +353,6 @@ class XUIClient(BaseXUIClient):
         }
         if hwid_limit:
             client_obj["hwidLimit"] = int(hwid_limit)
-        if client_uuid.strip():
-            client_obj["id"] = client_uuid.strip()
-        if password.strip():
-            client_obj["password"] = password.strip()
-        if sub_id.strip():
-            client_obj["subId"] = sub_id.strip()
-        if hysteria_auth.strip():
-            client_obj["auth"] = hysteria_auth.strip()
 
         payload: dict[str, Any] = {
             "client": client_obj,
@@ -329,7 +362,7 @@ class XUIClient(BaseXUIClient):
         await self._request("POST", "/panel/api/clients/add", json_body=payload)
 
         # Read back full created record to get server-generated UUID & subId
-        created_sub_id = sub_id.strip()
+        created_sub_id = gen_sub
         encoded = quote(email.strip(), safe="")
         try:
             get_resp = await self._request("GET", f"/panel/api/clients/get/{encoded}")
@@ -931,8 +964,13 @@ class MockXUIClient(BaseXUIClient):
         if any(c.email.strip().lower() == email.strip().lower() for c in self._clients):
             raise XUIClientError(f"کاربر با ایمیل {email} از قبل وجود دارد.")
 
-        gen_uuid = client_uuid.strip() or str(uuid_lib.uuid4())
-        gen_sub = sub_id.strip() or secrets.token_hex(8)
+        gen_uuid, gen_password, gen_sub, gen_hysteria = _build_default_credentials(
+            email=email,
+            client_uuid=client_uuid,
+            password=password,
+            sub_id=sub_id,
+            hysteria_auth=hysteria_auth,
+        )
         inbounds_map = {1: "VLESS-Reality-443", 2: "Trojan-WS"}
         created: list[RemoteClient] = []
         for inb_id in inbound_ids:
@@ -952,7 +990,9 @@ class MockXUIClient(BaseXUIClient):
                 raw_client={
                     "id": gen_uuid,
                     "email": email.strip(),
+                    "password": gen_password,
                     "subId": gen_sub,
+                    "auth": gen_hysteria,
                     "group": group or "",
                     "enable": bool(enable),
                     "limitIp": int(limit_ip),

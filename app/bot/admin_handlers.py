@@ -87,16 +87,17 @@ async def show_admin_menu(db: Session, api: TelegramBotAPI, chat_id: str, edit_m
 # ─────────────────────────── 1. Dashboard / Profit / Expenses ───────────────────────────
 
 async def _show_dashboard(db: Session, api: TelegramBotAPI, chat_id: str, edit_msg_id: int | None = None) -> None:
+    db.expire_all()
     now = datetime.now(timezone.utc)
     today_start = now.replace(hour=0, minute=0, second=0, microsecond=0)
-    month_start = now - timedelta(days=30)
+    month_start = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
     currency = get_settings().default_currency
 
     today_rev = (
         db.query(func.coalesce(func.sum(Transaction.amount), 0.0))
         .filter(
             Transaction.review_status == "confirmed",
-            Transaction.payment_status != "free",
+            Transaction.payment_status == "paid",
             Transaction.created_at >= today_start,
         )
         .scalar()
@@ -106,7 +107,7 @@ async def _show_dashboard(db: Session, api: TelegramBotAPI, chat_id: str, edit_m
         db.query(func.coalesce(func.sum(Transaction.amount), 0.0))
         .filter(
             Transaction.review_status == "confirmed",
-            Transaction.payment_status != "free",
+            Transaction.payment_status == "paid",
             Transaction.created_at >= month_start,
         )
         .scalar()
@@ -139,16 +140,18 @@ async def _show_dashboard(db: Session, api: TelegramBotAPI, chat_id: str, edit_m
         f"  • {e.title}: <b>{fmt_money(e.amount, e.currency)}</b>" for e in recent_exps
     ) or "  <i>هزینه‌ای ثبت نشده است.</i>"
 
+    tehran_time = (now + timedelta(hours=3, minutes=30)).strftime("%H:%M:%S")
     text = (
-        "📊 <b>داشبورد مالی و سود خالص (۳۰ روز اخیر)</b>\n\n"
-        f"💰 فروش امروز: <b>{fmt_money(today_rev, currency)}</b>\n"
-        f"📈 فروش ۳۰ روزه: <b>{fmt_money(month_rev, currency)}</b>\n"
-        f"🧾 هزینه‌های ۳۰ روزه: <b>{fmt_money(month_exp, currency)}</b>\n"
-        f"🏆 سود خالص ۳۰ روزه: <b>{fmt_money(net_profit, currency)}</b>\n"
+        "📊 <b>داشبورد مالی و سود خالص (ماه جاری)</b>\n\n"
+        f"💰 درآمد پرداخت‌شده امروز: <b>{fmt_money(today_rev, currency)}</b>\n"
+        f"📈 درآمد پرداخت‌شده این ماه: <b>{fmt_money(month_rev, currency)}</b>\n"
+        f"🧾 هزینه‌های این ماه: <b>{fmt_money(month_exp, currency)}</b>\n"
+        f"🏆 سود خالص این ماه: <b>{fmt_money(net_profit, currency)}</b>\n"
         f"📦 هزینه هر GB فروخته‌شده: <b>{fmt_money(cost_per_gb, currency)}</b>\n"
-        f"💳 مجموع پرداخت‌نشده: <b>{fmt_money(unpaid_total, currency)}</b>\n"
+        f"💳 مجموع پرداخت‌نشده (بدهی): <b>{fmt_money(unpaid_total, currency)}</b>\n"
         f"👥 کل اشتراک‌های ثبت‌شده: <b>{total_clients}</b>\n\n"
-        f"<b>آخرین هزینه‌ها:</b>\n{exp_lines}"
+        f"<b>آخرین هزینه‌ها:</b>\n{exp_lines}\n\n"
+        f"🕒 <i>آخرین بروزرسانی: {tehran_time}</i>"
     )
     kb = inline_kb([
         [("➕ ثبت هزینه جدید", "adm_exp_new"), ("🔄 بروزرسانی", "adm_dash")],
@@ -1097,13 +1100,12 @@ async def handle_admin_callback(db: Session, api: TelegramBotAPI, callback: dict
         return True
 
     if data == "adm_node_new":
-        set_session(db, chat_id, "adm_node_new", {})
+        set_session(db, chat_id, "adm_node_name", {})
         await api.send_message(
             chat_id,
-            "➕ <b>افزودن پنل 3x-ui جدید</b>\n\n"
-            "اطلاعات را در یک خط با <code>|</code> ارسال کنید:\n"
-            "<code>نام سرور | آدرس پنل | یوزرنیم | پسورد</code>\n\n"
-            "مثال:\n<code>آلمان ۲ | https://de2.example.com:2053/panel | admin | pass123</code>",
+            "➕ <b>افزودن پنل 3x-ui جدید (مرحله ۱ از ۴)</b>\n\n"
+            "نام دلخواه این سرور را وارد کنید (مثلاً <code>آلمان ۲</code>):\n\n"
+            "<i>برای لغو، <code>انصراف</code> را ارسال کنید.</i>",
         )
         return True
 
@@ -1112,8 +1114,8 @@ async def handle_admin_callback(db: Session, api: TelegramBotAPI, callback: dict
         node, xui = build_client_for_node(db, nid)
         now_dt = datetime.now(timezone.utc)
         try:
-            inbounds = await xui.list_inbounds()
-            clients_cnt = sum(len(json.loads(i.get("settings") or "{}").get("clients") or []) for i in inbounds)
+            live_clients = await xui.list_clients()
+            clients_cnt = len({normalize_email(c.email) for c in live_clients})
             status = await xui.get_server_status()
             node.last_client_count = clients_cnt
             node.last_cpu_percent = float(status.get("cpu") or 0.0)
@@ -1546,20 +1548,44 @@ async def handle_admin_message(db: Session, api: TelegramBotAPI, message: dict[s
         await api.send_message(chat_id, f"✅ تسویه گروه <code>{grp}</code> به مبلغ <b>{fmt_money(amount)}</b> ثبت شد.")
         return True
 
-    # Add Node FSM
-    if state == "adm_node_new":
-        parts = [p.strip() for p in text.split("|")]
-        if len(parts) < 4:
-            await api.send_message(chat_id, "⚠️ فرمت صحیح: <code>نام سرور | آدرس پنل | یوزرنیم | پسورد</code>")
-            return True
-        name, base_url, uname, pwd = parts[0], parts[1].rstrip("/"), parts[2], parts[3]
+    # Add Node FSM (Step-by-step 4-stage wizard)
+    if state == "adm_node_name":
+        name = text.strip()
         if db.query(XuiNode).filter(XuiNode.name == name).first():
-            await api.send_message(chat_id, "⚠️ سروری با این نام قبلاً ثبت شده است.")
+            await api.send_message(chat_id, "⚠️ سروری با این نام قبلاً ثبت شده است. نام دیگری وارد کنید:")
             return True
+        set_session(db, chat_id, "adm_node_url", {"name": name})
+        await api.send_message(
+            chat_id,
+            "🌐 <b>مرحله ۲ از ۴:</b> آدرس کامل پنل 3x-ui را ارسال کنید:\n"
+            "مثال:\n<code>https://de2.example.com:2053/panel</code>",
+        )
+        return True
+
+    if state == "adm_node_url":
+        base_url = text.strip().rstrip("/")
+        if not base_url.startswith(("http://", "https://", "mock://")):
+            base_url = f"https://{base_url}"
+        sdata["base_url"] = base_url
+        set_session(db, chat_id, "adm_node_user", sdata)
+        await api.send_message(chat_id, "👤 <b>مرحله ۳ از ۴:</b> نام کاربری (Username) ورود به پنل 3x-ui را وارد کنید:")
+        return True
+
+    if state == "adm_node_user":
+        sdata["username"] = text.strip()
+        set_session(db, chat_id, "adm_node_pass", sdata)
+        await api.send_message(chat_id, "🔑 <b>مرحله ۴ از ۴:</b> رمز عبور (Password) ورود به پنل 3x-ui را وارد کنید:")
+        return True
+
+    if state == "adm_node_pass":
+        name = sdata["name"]
+        base_url = sdata["base_url"]
+        uname = sdata["username"]
+        pwd = text.strip()
         db.add(XuiNode(name=name, base_url=base_url, username=uname, password=pwd, is_active=True, is_default=False))
         db.commit()
         clear_session(db, chat_id)
-        await api.send_message(chat_id, f"✅ سرور <b>{name}</b> ({base_url}) با موفقیت اضافه شد.")
+        await api.send_message(chat_id, f"✅ سرور <b>{name}</b> (<code>{base_url}</code>) با موفقیت اضافه شد.")
         await _show_nodes_admin(db, api, chat_id)
         return True
 
