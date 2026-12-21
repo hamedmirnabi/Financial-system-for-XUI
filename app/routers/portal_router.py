@@ -40,6 +40,9 @@ def ensure_portal_token(db: Session, snaps: list[ClientSnapshot]) -> str:
     return token
 
 
+DEFAULT_PORTAL_BASE_URL = "https://acc.sadraguard.ir"
+
+
 def build_portal_url(db: Session, token: str, request: Request | None = None) -> str:
     if not token:
         return ""
@@ -47,7 +50,11 @@ def build_portal_url(db: Session, token: str, request: Request | None = None) ->
     base = (row.value.strip().rstrip("/") if (row and row.value.strip()) else "")
     if not base and request is not None:
         base = str(request.base_url).rstrip("/")
-    return f"{base}/portal/{token}" if base else f"/portal/{token}"
+    if not base:
+        base = DEFAULT_PORTAL_BASE_URL
+    if base and not base.startswith(("http://", "https://")):
+        base = f"https://{base}"
+    return f"{base}/portal/{token}"
 
 
 def _effective_sub_base(db: Session, xui_sub_base: str) -> str:

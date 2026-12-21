@@ -95,7 +95,7 @@ def get_notification_config(db: Session) -> dict[str, Any]:
         "auto_backup_last_run": rows.get("auto_backup_last_run", ""),
         "abuse_daily_gb_threshold": float(rows.get("abuse_daily_gb_threshold", "15") or 15.0),
         "abuse_max_ips_threshold": int(rows.get("abuse_max_ips_threshold", "3") or 3),
-        "portal_base_url": rows.get("portal_base_url", ""),
+        "portal_base_url": rows.get("portal_base_url", "") or "https://acc.sadraguard.ir",
         "bot_enabled": _as_bool("bot_enabled", "true"),
         "bot_card_number": rows.get("bot_card_number", ""),
         "bot_card_holder": rows.get("bot_card_holder", ""),

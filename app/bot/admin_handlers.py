@@ -15,6 +15,7 @@ from app.bot.api import TelegramBotAPI
 from app.bot.customer_handlers import ORDER_STATUS_FA, fulfill_bot_order
 from app.bot.state import (
     clear_session,
+    ensure_bot_plans_group,
     fmt_money,
     get_session,
     inline_kb,
@@ -368,7 +369,8 @@ async def _show_plans_admin(db: Session, api: TelegramBotAPI, chat_id: str, edit
 
     lines = ["🏷 <b>پلن‌های تعرفه و کدهای تخفیف</b>\n"]
     rows: list[list[tuple[str, str]]] = [
-        [("➕ پلن جدید", "adm_plan_new"), ("🎟 کد تخفیف جدید", "adm_dc_new")],
+        [("🛒 پلن‌های اختصاصی فروشگاه ربات", "adm_bot_plans")],
+        [("➕ پلن عمومی جدید", "adm_plan_new"), ("🎟 کد تخفیف جدید", "adm_dc_new")],
     ]
     for p in plans:
         st = "🟢" if p.is_active else "⚪"
@@ -383,6 +385,40 @@ async def _show_plans_admin(db: Session, api: TelegramBotAPI, chat_id: str, edit
             lines.append(f"  • <code>{d.code}</code> ({val}) — مصرف: {d.used_count}/{d.max_uses or '∞'}")
 
     rows.append([("🔙 بازگشت", "adm_menu")])
+    text = "\n".join(lines)
+    if edit_msg_id:
+        await api.edit_message_text(chat_id, edit_msg_id, text, reply_markup=inline_kb(rows))
+    else:
+        await api.send_message(chat_id, text, reply_markup=inline_kb(rows))
+
+
+async def _show_bot_plans_admin(db: Session, api: TelegramBotAPI, chat_id: str, edit_msg_id: int | None = None) -> None:
+    grp = ensure_bot_plans_group(db)
+    plans = (
+        db.query(Plan)
+        .filter(Plan.group_id == grp.id)
+        .order_by(Plan.is_active.desc(), Plan.price.asc(), Plan.id.asc())
+        .all()
+    )
+    lines = [
+        f"🛒 <b>پلن‌های اختصاصی فروشگاه ربات</b> (گروه: <code>{grp.name}</code>)\n",
+        "<i>مشتریان در بخش «خرید سرویس جدید» فقط پلن‌های فعال همین لیست را می‌بینند:</i>\n",
+    ]
+    rows: list[list[tuple[str, str]]] = [
+        [("➕ افزودن پلن جدید فروشگاه ربات", "adm_bot_plan_new")],
+    ]
+    if not plans:
+        lines.append("هنوز پلنی برای فروشگاه ربات تعریف نشده است.")
+    else:
+        for p in plans:
+            st = "🟢" if p.is_active else "⚪"
+            gb = f"{p.traffic_gb:g} GB" if p.traffic_gb > 0 else "نامحدود"
+            lines.append(f"{st} <b>{p.name}</b> — {p.duration_days} روز / {gb} — <b>{fmt_money(p.price, p.currency)}</b>")
+            rows.append([
+                (f"{'🔴 غیرفعال' if p.is_active else '🟢 فعال'} «{p.name[:16]}»", f"adm_bplan_tog:{p.id}"),
+                ("🗑 حذف", f"adm_bplan_del:{p.id}"),
+            ])
+    rows.append([("🔙 بازگشت به پلن‌ها", "adm_plans"), ("🏠 پنل مدیریت", "adm_menu")])
     text = "\n".join(lines)
     if edit_msg_id:
         await api.edit_message_text(chat_id, edit_msg_id, text, reply_markup=inline_kb(rows))
@@ -833,6 +869,39 @@ async def handle_admin_callback(db: Session, api: TelegramBotAPI, callback: dict
     # Plans & Discounts
     if data == "adm_plans":
         await _show_plans_admin(db, api, chat_id, edit_msg_id=msg_id)
+        return True
+
+    if data == "adm_bot_plans":
+        await _show_bot_plans_admin(db, api, chat_id, edit_msg_id=msg_id)
+        return True
+
+    if data == "adm_bot_plan_new":
+        set_session(db, chat_id, "adm_bot_plan_new", {})
+        await api.send_message(
+            chat_id,
+            "🛒 <b>تعریف پلن اختصاصی فروشگاه ربات</b>\n\n"
+            "در یک خط با <code>|</code> ارسال کنید:\n"
+            "<code>نام پلن | روز | حجمGB | قیمت</code>\n\n"
+            "مثال:\n<code>یک ماهه 30 گیگ | 30 | 30 | 120000</code>",
+        )
+        return True
+
+    if data.startswith("adm_bplan_tog:"):
+        pid = int(data.split(":", 1)[1])
+        plan = db.query(Plan).filter(Plan.id == pid).first()
+        if plan:
+            plan.is_active = not plan.is_active
+            db.commit()
+        await _show_bot_plans_admin(db, api, chat_id, edit_msg_id=msg_id)
+        return True
+
+    if data.startswith("adm_bplan_del:"):
+        pid = int(data.split(":", 1)[1])
+        plan = db.query(Plan).filter(Plan.id == pid).first()
+        if plan:
+            db.delete(plan)
+            db.commit()
+        await _show_bot_plans_admin(db, api, chat_id, edit_msg_id=msg_id)
         return True
 
     if data == "adm_plan_new":
@@ -1288,6 +1357,36 @@ async def handle_admin_message(db: Session, api: TelegramBotAPI, message: dict[s
             chat_id,
             f"✅ کاربر <code>{email}</code> با موفقیت ساخته شد!\n🌐 پورتال اشتراک: {portal_url}",
         )
+        return True
+
+    # Bot Storefront Plan creation FSM
+    if state == "adm_bot_plan_new":
+        parts = [p.strip() for p in text.split("|")]
+        if len(parts) < 4:
+            await api.send_message(chat_id, "⚠️ فرمت صحیح: <code>نام پلن | روز | حجمGB | قیمت</code>")
+            return True
+        try:
+            name, days, gb, price = parts[0], int(parts[1]), float(parts[2]), float(parts[3].replace(",", ""))
+        except ValueError:
+            await api.send_message(chat_id, "⚠️ روز، حجم و قیمت باید عدد باشند.")
+            return True
+        grp = ensure_bot_plans_group(db)
+        db.add(
+            Plan(
+                name=name,
+                duration_days=days,
+                traffic_gb=gb,
+                price=price,
+                currency=get_settings().default_currency,
+                group_id=grp.id,
+                reset_traffic_on_renew=True,
+                is_active=True,
+            )
+        )
+        db.commit()
+        clear_session(db, chat_id)
+        await api.send_message(chat_id, f"✅ پلن فروشگاه ربات <b>{name}</b> ({fmt_money(price)}) ایجاد شد.")
+        await _show_bot_plans_admin(db, api, chat_id)
         return True
 
     # Plan creation FSM

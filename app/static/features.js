@@ -512,6 +512,9 @@ window.loadSettingsExtensions = async function loadSettingsExtensions() {
       document.getElementById("cfg-bot-enabled").checked = autoCfg.bot_enabled !== false;
       document.getElementById("cfg-bot-test-enabled").checked = !!autoCfg.bot_test_enabled;
     }
+    if (typeof window.loadBotStorePlans === "function") {
+      window.loadBotStorePlans();
+    }
 
     const bBody = document.getElementById("backups-table-body");
     if (bBody) {
@@ -620,6 +623,83 @@ document.getElementById("btn-save-bot-store")?.addEventListener("click", async (
     });
     toast("تنظیمات فروشگاه و مدیریت ربات تلگرام ذخیره شد.");
     loadSettingsExtensions();
+  } catch (err) {
+    toast(err.message, "error");
+  }
+});
+
+window.loadBotStorePlans = async function loadBotStorePlans() {
+  const tbody = document.getElementById("bot-plans-table-body");
+  if (!tbody) return;
+  try {
+    const res = await api("/api/bot/plans");
+    const lbl = document.getElementById("bot-plans-group-label");
+    if (lbl && res.group_name) lbl.textContent = res.group_name;
+    const plans = res.plans || [];
+    tbody.innerHTML = plans.length
+      ? plans
+          .map(
+            (p) => `<tr>
+              <td><strong>${esc(p.name)}</strong></td>
+              <td class="num">${Number(p.duration_days || 0).toLocaleString("fa-IR")}</td>
+              <td class="num">${Number(p.traffic_gb || 0) > 0 ? `${Number(p.traffic_gb).toLocaleString("fa-IR")} GB` : "نامحدود"}</td>
+              <td class="num">${Number(p.price || 0).toLocaleString("fa-IR")} ${esc(p.currency || "تومان")}</td>
+              <td><span class="badge ${p.is_active ? "badge-success" : "badge-muted"}">${p.is_active ? "فعال" : "غیرفعال"}</span></td>
+              <td style="display:flex;gap:6px;flex-wrap:wrap;">
+                <button class="btn btn-secondary btn-sm" onclick="toggleBotStorePlan(${p.id})">${p.is_active ? "غیرفعال" : "فعال"}</button>
+                <button class="btn btn-danger btn-sm" onclick="deleteBotStorePlan(${p.id})">حذف</button>
+              </td>
+            </tr>`
+          )
+          .join("")
+      : `<tr><td colspan="6" class="muted" style="text-align:center">هنوز پلنی برای فروشگاه ربات تعریف نشده است.</td></tr>`;
+    if (typeof window.applyMobileCardLabels === "function") window.applyMobileCardLabels();
+  } catch (err) {
+    tbody.innerHTML = `<tr><td colspan="6" class="muted" style="text-align:center">${esc(err.message)}</td></tr>`;
+  }
+};
+
+window.toggleBotStorePlan = async function toggleBotStorePlan(id) {
+  try {
+    await api(`/api/bot/plans/${id}/toggle`, { method: "PATCH" });
+    toast("وضعیت پلن فروشگاه ربات تغییر کرد.");
+    loadBotStorePlans();
+  } catch (err) {
+    toast(err.message, "error");
+  }
+};
+
+window.deleteBotStorePlan = async function deleteBotStorePlan(id) {
+  if (!confirm("این پلن از فروشگاه ربات حذف شود؟")) return;
+  try {
+    await api(`/api/bot/plans/${id}`, { method: "DELETE" });
+    toast("پلن فروشگاه ربات حذف شد.");
+    loadBotStorePlans();
+  } catch (err) {
+    toast(err.message, "error");
+  }
+};
+
+document.getElementById("btn-add-bot-plan")?.addEventListener("click", async () => {
+  const nameEl = document.getElementById("bot-plan-name");
+  const name = (nameEl?.value || "").trim();
+  if (!name) {
+    toast("لطفاً نام پلن را وارد کنید.", "error");
+    return;
+  }
+  try {
+    await api("/api/bot/plans", {
+      method: "POST",
+      body: {
+        name,
+        duration_days: Number(document.getElementById("bot-plan-days")?.value || 30),
+        traffic_gb: Number(document.getElementById("bot-plan-gb")?.value || 0),
+        price: Number(document.getElementById("bot-plan-price")?.value || 0),
+      },
+    });
+    if (nameEl) nameEl.value = "";
+    toast("پلن جدید به فروشگاه ربات اضافه شد.");
+    loadBotStorePlans();
   } catch (err) {
     toast(err.message, "error");
   }

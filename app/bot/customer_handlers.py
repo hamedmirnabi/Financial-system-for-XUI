@@ -8,8 +8,10 @@ from typing import Any
 from sqlalchemy.orm import Session
 
 from app.bot.api import TelegramBotAPI
+from app.bot.qr import generate_qr_png_bytes
 from app.bot.state import (
     clear_session,
+    ensure_bot_plans_group,
     ensure_bot_user,
     fmt_money,
     generate_bot_username,
@@ -299,18 +301,56 @@ async def fulfill_bot_order(
     sub_base = _effective_sub_base(db, xui_sub_base)
     sub_url = f"{sub_base}{sub_id}" if (sub_base and sub_id) else ""
 
+    await _deliver_new_order_message(
+        api=api,
+        chat_id=order.tg_chat_id,
+        order_id=order.id,
+        email=email,
+        plan_name=plan_name,
+        days=days,
+        traffic_gb=traffic_gb,
+        sub_url=sub_url,
+        portal_url=portal_url,
+    )
+    return True, f"اکانت «{email}» ساخته شد و لینک + QR کد برای مشتری ارسال گردید."
+
+
+async def _send_account_with_qr(api: TelegramBotAPI, chat_id: str, caption: str, sub_url: str) -> None:
+    if sub_url:
+        try:
+            qr_png = generate_qr_png_bytes(sub_url, scale=8, border=4)
+            res = await api.send_photo_bytes(chat_id, qr_png, filename="subscription_qr.png", caption=caption)
+            if res.get("ok"):
+                return
+        except Exception:
+            pass
+    await api.send_message(chat_id, caption)
+
+
+async def _deliver_new_order_message(
+    api: TelegramBotAPI,
+    chat_id: str,
+    order_id: int,
+    email: str,
+    plan_name: str,
+    days: int,
+    traffic_gb: float,
+    sub_url: str,
+    portal_url: str,
+) -> None:
+    gb_str = f"{int(traffic_gb) if float(traffic_gb).is_integer() else traffic_gb} GB" if traffic_gb else "نامحدود"
     lines = [
-        f"🎉 <b>سفارش #{order.id} تأیید شد و سرویس شما آماده است!</b>\n",
+        f"🎉 <b>سفارش #{order_id} تأیید شد و سرویس شما آماده است!</b>\n",
         f"👤 نام کاربری: <code>{email}</code>",
-        f"📦 پلن: <b>{plan_name}</b> ({days} روز | {f'{traffic_gb} GB' if traffic_gb else 'نامحدود'})",
+        f"📦 پلن: <b>{plan_name}</b> ({days} روز | {gb_str})",
     ]
     if sub_url:
         lines.append(f"\n🔗 <b>لینک اتصال (Subscription):</b>\n<code>{sub_url}</code>")
     if portal_url:
         lines.append(f"\n🌐 <b>پنل هوشمند مدیریت اشتراک (حجم، آموزش و ریست لینک):</b>\n{portal_url}")
-    lines.append("\nبرای مشاهده راهنمای اتصال، دکمه «📖 راهنمای اتصال» را بزنید.")
-    await api.send_message(order.tg_chat_id, "\n".join(lines))
-    return True, f"اکانت «{email}» ساخته شد و لینک‌ها برای مشتری ارسال گردید."
+    lines.append("\n📷 کد QR بالا را در برنامه VPN اسکن کنید یا لینک را کپی نمایید.")
+    lines.append("برای مشاهده راهنمای اتصال، دکمه «📖 راهنمای اتصال» را بزنید.")
+    await _send_account_with_qr(api, chat_id, "\n".join(lines), sub_url)
 
 
 async def show_plans_menu(
@@ -321,9 +361,15 @@ async def show_plans_menu(
     order_type: str = "new",
     target_email: str = "",
 ) -> None:
-    plans = db.query(Plan).filter(Plan.is_active.is_(True)).order_by(Plan.price.asc()).all()
+    bot_grp = ensure_bot_plans_group(db)
+    plans = (
+        db.query(Plan)
+        .filter(Plan.group_id == bot_grp.id, Plan.is_active.is_(True))
+        .order_by(Plan.price.asc())
+        .all()
+    )
     if not plans:
-        await api.send_message(chat_id, "در حال حاضر هیچ پلن فعالی برای فروش تعریف نشده است.")
+        await api.send_message(chat_id, "در حال حاضر هیچ پلن فعالی در فروشگاه ربات تعریف نشده است.")
         return
 
     rows: list[list[tuple[str, str]]] = []
@@ -599,16 +645,15 @@ async def handle_customer_message(db: Session, api: TelegramBotAPI, msg: dict[st
             pass
         sub_base = _effective_sub_base(db, xui_sub_base)
         sub_url = f"{sub_base}{sub_id}" if (sub_base and sub_id) else ""
-        await api.send_message(
-            chat_id,
-            (
-                f"🧪 <b>اکانت تست رایگان شما ساخته شد!</b>\n\n"
-                f"👤 کاربر: <code>{email}</code>\n"
-                f"⏳ اعتبار: {t_days} روز | {t_gb} GB\n"
-                + (f"\n🔗 لینک اتصال:\n<code>{sub_url}</code>\n" if sub_url else "")
-                + (f"\n🌐 پنل هوشمند: {purl}" if purl else "")
-            ),
+        caption = (
+            f"🧪 <b>اکانت تست رایگان شما ساخته شد!</b>\n\n"
+            f"👤 کاربر: <code>{email}</code>\n"
+            f"⏳ اعتبار: {t_days} روز | {t_gb} GB\n"
+            + (f"\n🔗 لینک اتصال:\n<code>{sub_url}</code>\n" if sub_url else "")
+            + (f"\n🌐 پنل هوشمند: {purl}\n" if purl else "")
+            + "\n📷 کد QR بالا را اسکن کنید یا لینک را در برنامه VPN کپی نمایید."
         )
+        await _send_account_with_qr(api, chat_id, caption, sub_url)
         return True
 
     if text == "📖 راهنمای اتصال":

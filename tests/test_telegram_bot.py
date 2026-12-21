@@ -28,6 +28,7 @@ class FakeTelegramAPI:
         self.messages: list[dict[str, Any]] = []
         self.edits: list[dict[str, Any]] = []
         self.photos: list[dict[str, Any]] = []
+        self.photo_bytes: list[dict[str, Any]] = []
         self.documents: list[dict[str, Any]] = []
         self.callbacks: list[dict[str, Any]] = []
 
@@ -42,6 +43,20 @@ class FakeTelegramAPI:
     async def send_photo(self, chat_id: str | int, photo: str, caption: str = "", reply_markup: dict | None = None, **_kw) -> dict:
         self.photos.append({"chat_id": str(chat_id), "photo": photo, "caption": caption, "reply_markup": reply_markup})
         return {"ok": True, "result": {"message_id": len(self.photos)}}
+
+    async def send_photo_bytes(
+        self,
+        chat_id: str | int,
+        photo_bytes: bytes,
+        filename: str = "qrcode.png",
+        caption: str = "",
+        reply_markup: dict | None = None,
+        **_kw,
+    ) -> dict:
+        self.photo_bytes.append(
+            {"chat_id": str(chat_id), "bytes": photo_bytes, "filename": filename, "caption": caption, "reply_markup": reply_markup}
+        )
+        return {"ok": True, "result": {"message_id": len(self.photo_bytes)}}
 
     async def send_document(self, chat_id: str | int, file_path: Path, caption: str = "", **_kw) -> dict:
         self.documents.append({"chat_id": str(chat_id), "file": str(file_path), "exists": file_path.exists(), "caption": caption})
@@ -135,8 +150,12 @@ def test_customer_purchase_discount_and_admin_approval(bot_env):
     customer_id = 100500
     admin_id = 999001
 
-    plan = db.query(Plan).filter(Plan.is_active.is_(True)).first()
+    from app.bot.state import ensure_bot_plans_group
+
+    bot_grp = ensure_bot_plans_group(db)
+    plan = db.query(Plan).filter(Plan.group_id == bot_grp.id, Plan.is_active.is_(True)).first()
     assert plan is not None
+    assert plan.name == "یک ماهه 30 گیگ"
     orig_price = float(plan.price)
 
     dc = DiscountCode(code="SAVE20", discount_type="percent", value=20.0, max_uses=5, is_active=True)
@@ -174,7 +193,7 @@ def test_customer_purchase_discount_and_admin_approval(bot_env):
         assert order.status == "pending_approval"
         assert any("دسترسی" in c["text"] for c in api.callbacks)
 
-        # 6. Admin approves order -> 3x-ui account created, paid Transaction recorded, customer notified
+        # 6. Admin approves order -> 3x-ui account created, paid Transaction recorded, customer notified with QR + portal URL
         await process_update(db, api, _cb_update(admin_id, f"adm_ord_ok:{order.id}"))
         db.refresh(order)
         db.refresh(dc)
@@ -192,8 +211,14 @@ def test_customer_purchase_discount_and_admin_approval(bot_env):
         assert snap is not None
         assert snap.tg_chat_id == str(customer_id)
 
-        # Customer received delivery message
-        assert any(m["chat_id"] == str(customer_id) and order.created_email in m["text"] for m in api.messages)
+        # Customer received delivery QR PNG photo (or message) with full https://acc.sadraguard.ir/portal/ URL
+        delivered = [
+            p for p in api.photo_bytes
+            if p["chat_id"] == str(customer_id) and order.created_email in p["caption"]
+        ]
+        assert len(delivered) == 1
+        assert delivered[0]["bytes"].startswith(b"\x89PNG\r\n\x1a\n")
+        assert "https://acc.sadraguard.ir/portal/" in delivered[0]["caption"]
 
     asyncio.run(scenario())
 

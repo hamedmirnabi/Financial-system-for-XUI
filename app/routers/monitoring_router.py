@@ -293,3 +293,133 @@ async def trigger_alerts_now(
 ) -> dict:
     counts = await run_alert_checks(db)
     return {"ok": True, "counts": counts}
+
+
+# --- 5. Dedicated Telegram Bot Storefront Plans ---
+@router.get("/api/bot/plans")
+def list_bot_store_plans(
+    _admin: AdminUser = Depends(require_super_admin),
+    db: Session = Depends(get_db),
+) -> dict:
+    from app.bot.state import ensure_bot_plans_group
+    from app.models import Plan
+
+    grp = ensure_bot_plans_group(db)
+    plans = (
+        db.query(Plan)
+        .filter(Plan.group_id == grp.id)
+        .order_by(Plan.is_active.desc(), Plan.price.asc(), Plan.id.asc())
+        .all()
+    )
+    return {
+        "group_id": grp.id,
+        "group_name": grp.name,
+        "plans": [
+            {
+                "id": p.id,
+                "name": p.name,
+                "duration_days": p.duration_days,
+                "traffic_gb": p.traffic_gb,
+                "price": p.price,
+                "currency": p.currency,
+                "is_active": p.is_active,
+            }
+            for p in plans
+        ],
+    }
+
+
+@router.post("/api/bot/plans")
+async def create_bot_store_plan(
+    request: Request,
+    admin: AdminUser = Depends(require_super_admin),
+    db: Session = Depends(get_db),
+) -> dict:
+    from app.bot.state import ensure_bot_plans_group
+    from app.config import get_settings
+    from app.models import Plan
+
+    body = await request.json()
+    name = str(body.get("name") or "").strip()
+    if not name:
+        raise HTTPException(status_code=400, detail="نام پلن الزامی است.")
+    try:
+        days = int(body.get("duration_days", 30))
+        gb = float(body.get("traffic_gb", 0))
+        price = float(body.get("price", 0))
+    except (TypeError, ValueError) as exc:
+        raise HTTPException(status_code=400, detail="مدت، حجم و قیمت باید عددی باشند.") from exc
+
+    grp = ensure_bot_plans_group(db)
+    plan = Plan(
+        name=name,
+        duration_days=max(days, 0),
+        traffic_gb=max(gb, 0.0),
+        price=max(price, 0.0),
+        currency=str(body.get("currency") or get_settings().default_currency).strip() or "تومان",
+        group_id=grp.id,
+        reset_traffic_on_renew=True,
+        is_active=bool(body.get("is_active", True)),
+    )
+    db.add(plan)
+    db.flush()
+    record_audit(
+        db,
+        actor=admin,
+        action="bot_plan_create",
+        target_type="plan",
+        target_id=plan.id,
+        summary=f"ایجاد پلن فروشگاه ربات «{plan.name}» ({plan.duration_days} روز / {plan.traffic_gb:g} GB)",
+        request=request,
+    )
+    db.commit()
+    db.refresh(plan)
+    return {
+        "ok": True,
+        "plan": {
+            "id": plan.id,
+            "name": plan.name,
+            "duration_days": plan.duration_days,
+            "traffic_gb": plan.traffic_gb,
+            "price": plan.price,
+            "currency": plan.currency,
+            "is_active": plan.is_active,
+        },
+    }
+
+
+@router.patch("/api/bot/plans/{plan_id}/toggle")
+def toggle_bot_store_plan(
+    plan_id: int,
+    _admin: AdminUser = Depends(require_super_admin),
+    db: Session = Depends(get_db),
+) -> dict:
+    from app.bot.state import ensure_bot_plans_group
+    from app.models import Plan
+
+    grp = ensure_bot_plans_group(db)
+    plan = db.query(Plan).filter(Plan.id == plan_id, Plan.group_id == grp.id).first()
+    if not plan:
+        raise HTTPException(status_code=404, detail="پلن ربات یافت نشد.")
+    plan.is_active = not plan.is_active
+    db.commit()
+    return {"ok": True, "is_active": plan.is_active}
+
+
+@router.delete("/api/bot/plans/{plan_id}")
+def delete_bot_store_plan(
+    plan_id: int,
+    _admin: AdminUser = Depends(require_super_admin),
+    db: Session = Depends(get_db),
+) -> dict:
+    from app.bot.state import ensure_bot_plans_group
+    from app.models import Plan
+
+    grp = ensure_bot_plans_group(db)
+    plan = db.query(Plan).filter(Plan.id == plan_id, Plan.group_id == grp.id).first()
+    if not plan:
+        raise HTTPException(status_code=404, detail="پلن ربات یافت نشد.")
+    db.delete(plan)
+    db.commit()
+    return {"ok": True}
+

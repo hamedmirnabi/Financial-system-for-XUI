@@ -922,6 +922,54 @@
           </div>
         </div>
 
+        <!-- Dedicated Bot Storefront Plans -->
+        <div class="card mb-16">
+          <div class="card-header">
+            <h3><i data-lucide="shopping-bag"></i><span>پلن‌های اختصاصی فروشگاه ربات تلگرام (<span id="bot-plans-group-label">BotSales</span>)</span></h3>
+          </div>
+          <div class="form-body">
+            <p class="muted" style="margin-top:0;margin-bottom:12px;">
+              مشتریان هنگام «خرید سرویس جدید» در ربات، فقط پلن‌های فعال این بخش را می‌بینند (جدا از پلن‌های داخلی و نمایندگان).
+            </p>
+            <div class="grid-4" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:10px;align-items:end;margin-bottom:14px;">
+              <div class="form-group" style="margin-bottom:0;">
+                <label for="bot-plan-name">نام پلن (نمایش در ربات)</label>
+                <input id="bot-plan-name" type="text" placeholder="مثلاً: یک ماهه 30 گیگ" />
+              </div>
+              <div class="form-group" style="margin-bottom:0;">
+                <label for="bot-plan-days">مدت (روز)</label>
+                <input id="bot-plan-days" type="number" min="0" value="30" />
+              </div>
+              <div class="form-group" style="margin-bottom:0;">
+                <label for="bot-plan-gb">حجم (GB، صفر=نامحدود)</label>
+                <input id="bot-plan-gb" type="number" step="0.5" min="0" value="30" />
+              </div>
+              <div class="form-group" style="margin-bottom:0;">
+                <label for="bot-plan-price">قیمت (تومان)</label>
+                <input id="bot-plan-price" type="number" min="0" value="120000" />
+              </div>
+              <div>
+                <button id="btn-add-bot-plan" class="btn btn-primary" style="width:100%;">➕ افزودن پلن ربات</button>
+              </div>
+            </div>
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>نام پلن</th>
+                    <th>مدت (روز)</th>
+                    <th>حجم</th>
+                    <th>قیمت</th>
+                    <th>وضعیت</th>
+                    <th>عملیات</th>
+                  </tr>
+                </thead>
+                <tbody id="bot-plans-table-body"></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+
         <div class="grid-2">
           <div class="card">
             <div class="card-header">
@@ -1012,6 +1060,6 @@
   </div>
 
   <script src="/static/app.js?v=15"></script>
-  <script src="/static/features.js?v=19"></script>
+  <script src="/static/features.js?v=20"></script>
 </body>
 </html>

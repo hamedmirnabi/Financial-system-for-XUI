@@ -137,3 +137,44 @@ def inline_kb(rows: list[list[tuple[str, str]]]) -> dict[str, Any]:
             if row
         ]
     }
+
+
+def ensure_bot_plans_group(db: Session):
+    """Ensure the dedicated GroupRule for Telegram Bot storefront plans exists and seed a default plan if empty."""
+    from app.config import get_settings
+    from app.models import GroupRule, Plan
+
+    cfg = get_notification_config(db)
+    grp_name = (cfg.get("bot_sales_group") or "BotSales").strip() or "BotSales"
+
+    grp = db.query(GroupRule).filter(GroupRule.name == grp_name).first()
+    if grp is None:
+        grp = GroupRule(
+            name=grp_name,
+            match_type="prefix",
+            pattern=f"{grp_name.lower()}_",
+            priority=50,
+            is_free=False,
+            notes="گروه اختصاصی پلن‌ها و فروش ربات تلگرام",
+        )
+        db.add(grp)
+        db.flush()
+
+    existing_count = db.query(Plan).filter(Plan.group_id == grp.id).count()
+    if existing_count == 0:
+        db.add(
+            Plan(
+                name="یک ماهه 30 گیگ",
+                duration_days=30,
+                traffic_gb=30.0,
+                price=120000.0,
+                currency=get_settings().default_currency,
+                group_id=grp.id,
+                reset_traffic_on_renew=True,
+                is_active=True,
+            )
+        )
+    db.commit()
+    db.refresh(grp)
+    return grp
+

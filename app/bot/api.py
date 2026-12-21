@@ -134,6 +134,32 @@ class TelegramBotAPI:
             body["reply_markup"] = reply_markup
         return await self._call("sendPhoto", body)
 
+    async def send_photo_bytes(
+        self,
+        chat_id: str | int,
+        photo_bytes: bytes,
+        filename: str = "qrcode.png",
+        caption: str = "",
+        *,
+        reply_markup: dict[str, Any] | None = None,
+        parse_mode: str = "HTML",
+    ) -> dict[str, Any]:
+        import json as _json
+
+        form: dict[str, Any] = {
+            "chat_id": str(chat_id),
+            "caption": caption,
+            "parse_mode": parse_mode,
+        }
+        if reply_markup is not None:
+            form["reply_markup"] = _json.dumps(reply_markup, ensure_ascii=False)
+        return await self._call(
+            "sendPhoto",
+            form,
+            files={"photo": (filename, photo_bytes, "image/png")},
+            timeout=30.0,
+        )
+
     async def send_document(
         self,
         chat_id: str | int,
