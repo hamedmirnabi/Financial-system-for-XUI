@@ -4,6 +4,15 @@
 
 ---
 
+## [v5.0.1] — اشتراک ایمیج بین xui-billing و xui-bot و پشتیبانی از میرور داکر (رفع خطای 403 Docker Hub)
+- **اشتراک ایمیج محلی و حذف بیلد تکراری (`docker-compose.yml`):**
+  - اشتراک ایمیج `xui-billing-xui-billing:latest` بین هر دو سرویس `xui-billing` و `xui-bot` تا بدون نیاز به `--build` و بدون دانلود از Docker Hub سرویس ربات فوراً بالا بیاید.
+  - غیرفعال‌سازی HTTP Healthcheck پورت ۸۰۸۰ روی کانتینر `xui-bot` (تا وضعیت آن `unhealthy` نشود).
+- **پشتیبانی از میرور داکر (`Dockerfile`):**
+  - افزودن آرگومان `PYTHON_IMAGE` برای امکان بیلد از میرورهای ایرانی (مانند `docker.arvancloud.ir/python:3.12-slim`) در زمان نیاز به `--build`.
+
+---
+
 ## [v5.0] — سرویس اختصاصی ربات تلگرام WarpDrive (فروشگاه کارت‌به‌کارت + پنل مدیریت کامل)
 - **سرویس مستقل ربات تلگرام (`docker-compose.yml`, `app/bot/runner.py`, `app/bot/api.py`, `app/bot/state.py`):**
   - افزودن کانتینر مستقل `xui-bot` در `docker-compose.yml` با اشتراک کامل دیتابیس `./data/billing.db` و تنظیمات `.env` با سرویس وب `xui-billing`.

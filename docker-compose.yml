@@ -1,8 +1,10 @@
 services:
   xui-billing:
+    image: ${APP_IMAGE:-xui-billing-xui-billing:latest}
     build:
       context: .
       args:
+        PYTHON_IMAGE: ${PYTHON_IMAGE:-python:3.12-slim}
         PIP_INDEX_URL: ${PIP_INDEX_URL:-https://pypi.org/simple}
     container_name: xui-billing
     restart: unless-stopped
@@ -20,15 +22,14 @@ services:
         max-file: "3"
 
   xui-bot:
-    build:
-      context: .
-      args:
-        PIP_INDEX_URL: ${PIP_INDEX_URL:-https://pypi.org/simple}
+    image: ${APP_IMAGE:-xui-billing-xui-billing:latest}
     container_name: xui-bot
     restart: unless-stopped
     depends_on:
       - xui-billing
     command: ["python", "-m", "app.bot.runner"]
+    healthcheck:
+      disable: true
     env_file:
       - .env
     volumes:
