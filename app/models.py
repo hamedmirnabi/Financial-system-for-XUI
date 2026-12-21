@@ -285,3 +285,48 @@ class RuntimeSetting(Base):
     key: Mapped[str] = mapped_column(String(64), primary_key=True)
     value: Mapped[str] = mapped_column(Text, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+
+class BotUser(Base):
+    __tablename__ = "bot_users"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    tg_chat_id: Mapped[str] = mapped_column(String(64), unique=True, nullable=False, index=True)
+    username: Mapped[str] = mapped_column(String(128), default="", nullable=False)
+    full_name: Mapped[str] = mapped_column(String(192), default="", nullable=False)
+    used_test_account: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    is_blocked: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+
+class BotSession(Base):
+    __tablename__ = "bot_sessions"
+
+    tg_chat_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    state: Mapped[str] = mapped_column(String(64), default="", nullable=False)
+    data_json: Mapped[str] = mapped_column(Text, default="{}", nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+
+class BotOrder(Base):
+    __tablename__ = "bot_orders"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    tg_chat_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    order_type: Mapped[str] = mapped_column(String(24), default="new", nullable=False)  # new | renew
+    target_email: Mapped[str] = mapped_column(String(192), default="", nullable=False)
+    plan_id: Mapped[int | None] = mapped_column(ForeignKey("plans.id", ondelete="SET NULL"), nullable=True)
+    plan_name: Mapped[str] = mapped_column(String(128), default="", nullable=False)
+    base_amount: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
+    discount_code: Mapped[str] = mapped_column(String(64), default="", nullable=False)
+    discount_amount: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
+    final_amount: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
+    # status: awaiting_receipt | pending_approval | approved | rejected
+    status: Mapped[str] = mapped_column(String(32), default="awaiting_receipt", nullable=False, index=True)
+    receipt_file_id: Mapped[str] = mapped_column(String(255), default="", nullable=False)
+    receipt_text: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    admin_note: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    created_email: Mapped[str] = mapped_column(String(192), default="", nullable=False)
+    transaction_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False, index=True)
+    decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)

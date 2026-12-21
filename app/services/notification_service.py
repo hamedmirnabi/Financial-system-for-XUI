@@ -52,6 +52,7 @@ def get_notification_config(db: Session) -> dict[str, Any]:
         "tg_admin_chat_id",
         "tg_backup_chat_id",
         "tg_proxy_url",
+        "tg_extra_admin_ids",
         "tg_alerts_enabled",
         "tg_welcome_enabled",
         "webhook_url",
@@ -61,25 +62,51 @@ def get_notification_config(db: Session) -> dict[str, Any]:
         "abuse_daily_gb_threshold",
         "abuse_max_ips_threshold",
         "portal_base_url",
+        "bot_enabled",
+        "bot_card_number",
+        "bot_card_holder",
+        "bot_sales_group",
+        "bot_default_inbound_ids",
+        "bot_default_node_id",
+        "bot_support_username",
+        "bot_force_join_channel",
+        "bot_test_enabled",
+        "bot_test_days",
+        "bot_test_gb",
     ]
     rows = {
         r.key: r.value
         for r in db.query(RuntimeSetting).filter(RuntimeSetting.key.in_(keys)).all()
     }
+    def _as_bool(key: str, default: str = "false") -> bool:
+        return str(rows.get(key, default) or "").strip().lower() in ("true", "1", "yes", "on")
+
     return {
         "tg_bot_token": rows.get("tg_bot_token", ""),
         "tg_admin_chat_id": rows.get("tg_admin_chat_id", ""),
         "tg_backup_chat_id": rows.get("tg_backup_chat_id", ""),
         "tg_proxy_url": rows.get("tg_proxy_url", "") or settings.tg_proxy_url,
-        "tg_alerts_enabled": rows.get("tg_alerts_enabled", "false").lower() == "true",
-        "tg_welcome_enabled": rows.get("tg_welcome_enabled", "true").lower() == "true",
+        "tg_extra_admin_ids": rows.get("tg_extra_admin_ids", ""),
+        "tg_alerts_enabled": _as_bool("tg_alerts_enabled", "false"),
+        "tg_welcome_enabled": _as_bool("tg_welcome_enabled", "true"),
         "webhook_url": rows.get("webhook_url", ""),
-        "auto_backup_enabled": rows.get("auto_backup_enabled", "false").lower() == "true",
+        "auto_backup_enabled": _as_bool("auto_backup_enabled", "false"),
         "auto_backup_interval_hours": max(int(rows.get("auto_backup_interval_hours", "24") or 24), 1),
         "auto_backup_last_run": rows.get("auto_backup_last_run", ""),
         "abuse_daily_gb_threshold": float(rows.get("abuse_daily_gb_threshold", "15") or 15.0),
         "abuse_max_ips_threshold": int(rows.get("abuse_max_ips_threshold", "3") or 3),
         "portal_base_url": rows.get("portal_base_url", ""),
+        "bot_enabled": _as_bool("bot_enabled", "true"),
+        "bot_card_number": rows.get("bot_card_number", ""),
+        "bot_card_holder": rows.get("bot_card_holder", ""),
+        "bot_sales_group": rows.get("bot_sales_group", "BotSales") or "BotSales",
+        "bot_default_inbound_ids": rows.get("bot_default_inbound_ids", ""),
+        "bot_default_node_id": int(rows.get("bot_default_node_id", "0") or 0),
+        "bot_support_username": rows.get("bot_support_username", ""),
+        "bot_force_join_channel": rows.get("bot_force_join_channel", ""),
+        "bot_test_enabled": _as_bool("bot_test_enabled", "false"),
+        "bot_test_days": max(int(rows.get("bot_test_days", "1") or 1), 1),
+        "bot_test_gb": max(float(rows.get("bot_test_gb", "1") or 1.0), 0.1),
     }
 
 

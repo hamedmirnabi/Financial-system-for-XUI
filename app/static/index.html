@@ -858,6 +858,70 @@
           </div>
         </div>
 
+        <!-- Telegram Bot Storefront & Admin Settings -->
+        <div class="card mb-16">
+          <div class="card-header">
+            <h3><i data-lucide="bot"></i><span>تنظیمات فروشگاه و پنل مدیریت ربات تلگرام (سرویس xui-bot)</span></h3>
+          </div>
+          <div class="form-body">
+            <div class="grid-3">
+              <div class="form-group">
+                <label for="cfg-bot-card-number">شماره کارت (کارت‌به‌کارت)</label>
+                <input id="cfg-bot-card-number" type="text" dir="ltr" placeholder="6037-9911-2233-4455" />
+              </div>
+              <div class="form-group">
+                <label for="cfg-bot-card-holder">نام صاحب کارت</label>
+                <input id="cfg-bot-card-holder" type="text" placeholder="نام و نام خانوادگی" />
+              </div>
+              <div class="form-group">
+                <label for="cfg-bot-sales-group">گروه فروش پیش‌فرض ربات</label>
+                <input id="cfg-bot-sales-group" type="text" dir="ltr" placeholder="BotSales" />
+              </div>
+            </div>
+            <div class="grid-3">
+              <div class="form-group">
+                <label for="cfg-bot-inbounds">اینباندهای مجاز فروش (با کاما، خالی=خودکار)</label>
+                <input id="cfg-bot-inbounds" type="text" dir="ltr" placeholder="1,2" />
+              </div>
+              <div class="form-group">
+                <label for="cfg-bot-support">آیدی پشتیبانی (بدون یا با @)</label>
+                <input id="cfg-bot-support" type="text" dir="ltr" placeholder="@YourSupport" />
+              </div>
+              <div class="form-group">
+                <label for="cfg-bot-force-join">کانال عضویت اجباری (اختیاری)</label>
+                <input id="cfg-bot-force-join" type="text" dir="ltr" placeholder="@YourChannel" />
+              </div>
+            </div>
+            <div class="grid-3">
+              <div class="form-group">
+                <label for="cfg-tg-extra-admins">Chat ID مدیران اضافی (با کاما)</label>
+                <input id="cfg-tg-extra-admins" type="text" dir="ltr" placeholder="11111111,22222222" />
+              </div>
+              <div class="form-group">
+                <label for="cfg-bot-test-days">مدت اکانت تست (روز)</label>
+                <input id="cfg-bot-test-days" type="number" min="1" max="30" value="1" />
+              </div>
+              <div class="form-group">
+                <label for="cfg-bot-test-gb">حجم اکانت تست (GB)</label>
+                <input id="cfg-bot-test-gb" type="number" step="0.1" min="0.1" max="50" value="0.5" />
+              </div>
+            </div>
+            <div class="btn-row" style="align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px;">
+              <div style="display:flex;gap:18px;flex-wrap:wrap;">
+                <label class="checkbox-row">
+                  <input id="cfg-bot-enabled" type="checkbox" checked />
+                  <span>فروشگاه ربات فعال باشد</span>
+                </label>
+                <label class="checkbox-row">
+                  <input id="cfg-bot-test-enabled" type="checkbox" />
+                  <span>اکانت تست رایگان فعال باشد (۱ بار برای هر کاربر)</span>
+                </label>
+              </div>
+              <button id="btn-save-bot-store" class="btn btn-primary">ذخیره تنظیمات فروشگاه ربات</button>
+            </div>
+          </div>
+        </div>
+
         <div class="grid-2">
           <div class="card">
             <div class="card-header">
@@ -948,6 +1012,6 @@
   </div>
 
   <script src="/static/app.js?v=15"></script>
-  <script src="/static/features.js?v=18"></script>
+  <script src="/static/features.js?v=19"></script>
 </body>
 </html>

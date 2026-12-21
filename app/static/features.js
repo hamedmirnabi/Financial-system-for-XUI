@@ -499,6 +499,20 @@ window.loadSettingsExtensions = async function loadSettingsExtensions() {
     document.getElementById("cfg-auto-backup-enabled").checked = !!autoCfg.auto_backup_enabled;
     document.getElementById("cfg-auto-backup-hours").value = autoCfg.auto_backup_interval_hours || 24;
 
+    if (document.getElementById("cfg-bot-card-number")) {
+      document.getElementById("cfg-bot-card-number").value = autoCfg.bot_card_number || "";
+      document.getElementById("cfg-bot-card-holder").value = autoCfg.bot_card_holder || "";
+      document.getElementById("cfg-bot-sales-group").value = autoCfg.bot_sales_group || "BotSales";
+      document.getElementById("cfg-bot-inbounds").value = autoCfg.bot_default_inbound_ids || "";
+      document.getElementById("cfg-bot-support").value = autoCfg.bot_support_username || "";
+      document.getElementById("cfg-bot-force-join").value = autoCfg.bot_force_join_channel || "";
+      document.getElementById("cfg-tg-extra-admins").value = autoCfg.tg_extra_admin_ids || "";
+      document.getElementById("cfg-bot-test-days").value = autoCfg.bot_test_days ?? 1;
+      document.getElementById("cfg-bot-test-gb").value = autoCfg.bot_test_gb ?? 0.5;
+      document.getElementById("cfg-bot-enabled").checked = autoCfg.bot_enabled !== false;
+      document.getElementById("cfg-bot-test-enabled").checked = !!autoCfg.bot_test_enabled;
+    }
+
     const bBody = document.getElementById("backups-table-body");
     if (bBody) {
       const files = backups.files || [];
@@ -580,6 +594,31 @@ document.getElementById("btn-save-automation")?.addEventListener("click", async 
       },
     });
     toast("تنظیمات اعلان‌ها و بکاپ ذخیره شد.");
+    loadSettingsExtensions();
+  } catch (err) {
+    toast(err.message, "error");
+  }
+});
+
+document.getElementById("btn-save-bot-store")?.addEventListener("click", async () => {
+  try {
+    await api("/api/settings/automation", {
+      method: "PUT",
+      body: {
+        bot_card_number: (document.getElementById("cfg-bot-card-number")?.value || "").trim(),
+        bot_card_holder: (document.getElementById("cfg-bot-card-holder")?.value || "").trim(),
+        bot_sales_group: (document.getElementById("cfg-bot-sales-group")?.value || "BotSales").trim(),
+        bot_default_inbound_ids: (document.getElementById("cfg-bot-inbounds")?.value || "").trim(),
+        bot_support_username: (document.getElementById("cfg-bot-support")?.value || "").trim(),
+        bot_force_join_channel: (document.getElementById("cfg-bot-force-join")?.value || "").trim(),
+        tg_extra_admin_ids: (document.getElementById("cfg-tg-extra-admins")?.value || "").trim(),
+        bot_test_days: Number(document.getElementById("cfg-bot-test-days")?.value || 1),
+        bot_test_gb: Number(document.getElementById("cfg-bot-test-gb")?.value || 0.5),
+        bot_enabled: !!document.getElementById("cfg-bot-enabled")?.checked,
+        bot_test_enabled: !!document.getElementById("cfg-bot-test-enabled")?.checked,
+      },
+    });
+    toast("تنظیمات فروشگاه و مدیریت ربات تلگرام ذخیره شد.");
     loadSettingsExtensions();
   } catch (err) {
     toast(err.message, "error");

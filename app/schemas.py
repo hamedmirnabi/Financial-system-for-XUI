@@ -485,6 +485,7 @@ class NotificationSettingsUpdate(BaseModel):
     tg_admin_chat_id: str | None = None
     tg_backup_chat_id: str | None = None
     tg_proxy_url: str | None = None
+    tg_extra_admin_ids: str | None = None
     tg_alerts_enabled: bool | None = None
     tg_welcome_enabled: bool | None = None
     webhook_url: str | None = None
@@ -493,6 +494,18 @@ class NotificationSettingsUpdate(BaseModel):
     abuse_daily_gb_threshold: float | None = Field(default=None, ge=1, le=10000)
     abuse_max_ips_threshold: int | None = Field(default=None, ge=1, le=100)
     portal_base_url: str | None = None
+    # Telegram Bot Storefront Settings
+    bot_enabled: bool | None = None
+    bot_card_number: str | None = None
+    bot_card_holder: str | None = None
+    bot_sales_group: str | None = None
+    bot_default_inbound_ids: str | None = None
+    bot_default_node_id: int | None = Field(default=None, ge=0)
+    bot_support_username: str | None = None
+    bot_force_join_channel: str | None = None
+    bot_test_enabled: bool | None = None
+    bot_test_days: int | None = Field(default=None, ge=1, le=30)
+    bot_test_gb: float | None = Field(default=None, ge=0.1, le=50)
 
 
 # --- Phase 4: Multi-Node 3x-ui ---

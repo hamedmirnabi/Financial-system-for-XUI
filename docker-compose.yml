@@ -18,3 +18,25 @@ services:
       options:
         max-size: "10m"
         max-file: "3"
+
+  xui-bot:
+    build:
+      context: .
+      args:
+        PIP_INDEX_URL: ${PIP_INDEX_URL:-https://pypi.org/simple}
+    container_name: xui-bot
+    restart: unless-stopped
+    depends_on:
+      - xui-billing
+    command: ["python", "-m", "app.bot.runner"]
+    env_file:
+      - .env
+    volumes:
+      - ./data:/app/data
+      - ./app:/app/app
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
