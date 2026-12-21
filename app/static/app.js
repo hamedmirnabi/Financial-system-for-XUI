@@ -76,6 +76,18 @@ function fmtMoney(n, cur = state.currency) {
   return `${fmtNum(Math.round(Number(n || 0)))} ${cur}`;
 }
 
+function fmtGb(n) {
+  const num = Number(n || 0);
+  const rounded = Math.round(num * 100) / 100;
+  return `${rounded.toLocaleString("fa-IR", { maximumFractionDigits: 2 })} GB`;
+}
+
+function fmtDays(n) {
+  const num = Number(n || 0);
+  const rounded = Math.round(num * 10) / 10;
+  return `${rounded.toLocaleString("fa-IR", { maximumFractionDigits: 1 })} روز`;
+}
+
 function fmtDate(iso) {
   if (!iso) return "—";
   try {
@@ -294,7 +306,7 @@ async function loadDashboard() {
   document.getElementById("kpi-today").textContent = fmtMoney(k.today_revenue);
   document.getElementById("kpi-month").textContent = fmtMoney(k.this_month_revenue);
   const gSign = k.month_growth_pct >= 0 ? "+" : "";
-  document.getElementById("kpi-growth").textContent = `${gSign}${k.month_growth_pct}% نسبت به ماه قبل`;
+  document.getElementById("kpi-growth").textContent = `${gSign}${fmtNum(k.month_growth_pct)}٪ نسبت به ماه قبل`;
   document.getElementById("kpi-prev-month").textContent = fmtMoney(k.prev_month_revenue);
   document.getElementById("kpi-balance").textContent = fmtMoney(k.total_unpaid_transactions);
   document.getElementById("kpi-unpaid-sub").textContent = `مانده تسویه: ${fmtMoney(k.total_outstanding_balance)}`;
@@ -466,7 +478,7 @@ function renderGroupChart() {
 
   const tk = getChartThemeTokens();
   const rows = (data.groups_breakdown || [])
-    .filter((g) => !g.is_free && (g.total_revenue > 0 || g.clients_count > 0))
+    .filter((g) => !g.is_free && Number(g.total_revenue || 0) > 0)
     .sort((a, b) => b.total_revenue - a.total_revenue)
     .slice(0, 7);
 
@@ -530,8 +542,8 @@ function renderExpiringClientsPage() {
     <tr>
       <td dir="ltr"><strong>${c.email}</strong></td>
       <td><span class="badge badge-info">${c.group_name}</span></td>
-      <td><span class="badge ${c.days_remaining <= 2 ? 'badge-danger' : 'badge-warn'}">${c.days_remaining} روز</span></td>
-      <td><span dir="ltr">${c.used_gb}GB / ${c.total_gb ? `${c.total_gb}GB` : '∞'}</span></td>
+      <td><span class="badge ${c.days_remaining <= 2 ? 'badge-danger' : 'badge-warn'}">${fmtDays(c.days_remaining)}</span></td>
+      <td><span dir="ltr" class="num">${fmtGb(c.used_gb)} / ${c.total_gb ? fmtGb(c.total_gb) : '∞'}</span></td>
       <td>${c.estimated_plan}</td>
       <td>${fmtMoney(c.estimated_price)}</td>
       <td>
@@ -685,9 +697,9 @@ function renderClientsPage() {
         <td dir="ltr"><strong>${c.email}</strong></td>
         <td><span class="badge badge-info">${c.group_name}</span></td>
         <td dir="ltr" title="${inboundsList.join(', ')}">${visibleTags}${extraTag}</td>
-        <td>${c.days_remaining === null ? 'نامحدود' : `${c.days_remaining} روز`}</td>
+        <td class="num">${c.days_remaining === null ? 'نامحدود' : fmtDays(c.days_remaining)}</td>
         <td>
-          <div dir="ltr" style="display:inline-block">${c.used_gb}GB / ${c.total_gb ? `${c.total_gb}GB` : '∞'}</div>
+          <div dir="ltr" class="num" style="display:inline-block">${fmtGb(c.used_gb)} / ${c.total_gb ? fmtGb(c.total_gb) : '∞'}</div>
           ${c.total_gb > 0 ? `<div class="progress"><div class="progress-bar ${barClass}" style="width:${pct}%"></div></div>` : ''}
         </td>
         <td>${statusBadge}</td>
@@ -1067,8 +1079,8 @@ async function loadPending() {
       <td dir="ltr"><strong>${tx.email}</strong></td>
       <td><span class="badge badge-info">${tx.group_name}</span></td>
       <td>${EVENT_LABELS[tx.event_type] || tx.event_type}</td>
-      <td>+${tx.delta_days} روز</td>
-      <td>${tx.target_total_gb || '∞'} GB</td>
+      <td class="num">+${fmtDays(tx.delta_days)}</td>
+      <td class="num">${tx.target_total_gb ? fmtGb(tx.target_total_gb) : '∞'}</td>
       <td class="muted">${tx.note}</td>
       <td>
         <div class="btn-row">
@@ -1207,13 +1219,13 @@ async function loadTransactions() {
     const nextPay = tx.payment_status === "paid" ? "unpaid" : "paid";
     return `
       <tr>
-        <td>${tx.id}</td>
+        <td class="num">${fmtNum(tx.id)}</td>
         <td>${fmtDate(tx.created_at)}</td>
         <td dir="ltr">${tx.email}</td>
         <td><span class="badge badge-info">${tx.group_name}</span></td>
         <td>${tx.plan_name}</td>
         <td class="muted">${SOURCE_LABELS[tx.source] || tx.source}</td>
-        <td><strong>${fmtMoney(tx.amount, tx.currency)}</strong></td>
+        <td class="num"><strong>${fmtMoney(tx.amount, tx.currency)}</strong></td>
         <td>${payBadge}${autoDisHint}</td>
         <td>${revBadge}</td>
         <td>

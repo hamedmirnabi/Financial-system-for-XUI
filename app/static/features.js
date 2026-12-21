@@ -657,3 +657,79 @@ document.getElementById("btn-new-node")?.addEventListener("click", () => {
     }
   });
 });
+
+// --- 6. Automatic Mobile Card Layout Labels (All Tables) ---
+function applyTableCardLabels(table) {
+  if (!table) return;
+  const headers = Array.from(table.querySelectorAll("thead th")).map((th) => th.textContent.trim());
+  if (!headers.length) return;
+  table.querySelectorAll("tbody tr").forEach((tr) => {
+    const cells = tr.querySelectorAll("td");
+    cells.forEach((td, idx) => {
+      if (td.hasAttribute("colspan")) {
+        td.removeAttribute("data-label");
+        return;
+      }
+      if (headers[idx]) {
+        td.setAttribute("data-label", headers[idx]);
+      }
+    });
+  });
+}
+
+function initResponsiveTableCards() {
+  document.querySelectorAll(".table-wrap table").forEach((table) => {
+    applyTableCardLabels(table);
+    const tbody = table.querySelector("tbody");
+    if (!tbody || tbody.dataset.cardObserved) return;
+    tbody.dataset.cardObserved = "1";
+    const obs = new MutationObserver(() => applyTableCardLabels(table));
+    obs.observe(tbody, { childList: true, subtree: false });
+  });
+}
+
+// --- 7. Collapsible Mobile Filters for Transactions ---
+function initTxCollapsibleFilters() {
+  const toggleBtn = document.getElementById("btn-tx-filters-toggle");
+  const panel = document.getElementById("tx-filters-panel");
+  const badge = document.getElementById("tx-active-filters-badge");
+  const chevron = document.getElementById("tx-filters-chevron");
+  if (!toggleBtn || !panel) return;
+
+  const filterIds = ["tx-search", "tx-group-filter", "tx-plan-filter", "tx-payment-filter", "tx-date-from", "tx-date-to"];
+  const updateFilterBadge = () => {
+    const activeCount = filterIds.reduce((acc, id) => {
+      const el = document.getElementById(id);
+      return acc + (el && String(el.value || "").trim() ? 1 : 0);
+    }, 0);
+    if (badge) {
+      badge.textContent = fmtNum(activeCount);
+      badge.classList.toggle("hidden", activeCount === 0);
+    }
+  };
+
+  toggleBtn.addEventListener("click", () => {
+    const isOpen = panel.classList.toggle("filters-open");
+    toggleBtn.setAttribute("aria-expanded", isOpen ? "true" : "false");
+    if (chevron) {
+      chevron.setAttribute("data-lucide", isOpen ? "chevron-up" : "chevron-down");
+      refreshIcons();
+    }
+  });
+
+  filterIds.forEach((id) => {
+    const el = document.getElementById(id);
+    if (el) {
+      el.addEventListener("change", updateFilterBadge);
+      el.addEventListener("input", updateFilterBadge);
+    }
+  });
+  document.getElementById("btn-tx-clear-filters")?.addEventListener("click", () => {
+    setTimeout(updateFilterBadge, 50);
+  });
+  updateFilterBadge();
+}
+
+initResponsiveTableCards();
+initTxCollapsibleFilters();
+

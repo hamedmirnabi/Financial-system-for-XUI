@@ -11,7 +11,7 @@
   <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.7/dist/chart.umd.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/qrcodejs@1.0.0/qrcode.min.js"></script>
   <script src="https://unpkg.com/lucide@0.468.0/dist/umd/lucide.min.js"></script>
-  <link rel="stylesheet" href="/static/styles.css?v=12" />
+  <link rel="stylesheet" href="/static/styles.css?v=14" />
 </head>
 <body>
   <!-- Login View -->
@@ -377,28 +377,57 @@
 
       <!-- TAB: Transactions & Settlements -->
       <section id="tab-transactions" class="tab-panel">
-        <div class="toolbar">
-          <input id="tx-search" type="text" placeholder="جستجوی نام کاربری یا توضیحات..." />
-          <select id="tx-group-filter"><option value="">همه گروه‌ها</option></select>
-          <select id="tx-plan-filter"><option value="">همه پلن‌ها</option></select>
-          <select id="tx-payment-filter">
-            <option value="">همه وضعیت‌های پرداخت</option>
-            <option value="paid">پرداخت‌شده</option>
-            <option value="unpaid">پرداخت‌نشده (بدهکار)</option>
-            <option value="free">رایگان</option>
-          </select>
-          <input id="tx-date-from" type="date" title="از تاریخ" />
-          <input id="tx-date-to" type="date" title="تا تاریخ" />
-          <button id="btn-tx-clear-filters" class="btn btn-ghost">پاک کردن فیلترها</button>
-          <button id="btn-manual-tx" class="btn btn-primary" data-admin-only="true">
-            <i data-lucide="plus"></i><span>تراکنش دستی</span>
+        <div class="tx-toolbar-head">
+          <button id="btn-tx-filters-toggle" type="button" class="btn btn-secondary filters-toggle-btn" aria-expanded="false">
+            <i data-lucide="sliders-horizontal"></i>
+            <span>فیلترها و جستجو</span>
+            <span id="tx-active-filters-badge" class="badge badge-info hidden">۰</span>
+            <i id="tx-filters-chevron" data-lucide="chevron-down" style="margin-right:auto"></i>
           </button>
-          <button id="btn-export-xlsx" class="btn btn-secondary">
-            <i data-lucide="file-spreadsheet"></i><span>Excel</span>
-          </button>
-          <button id="btn-export-csv" class="btn btn-secondary">
-            <i data-lucide="download"></i><span>CSV</span>
-          </button>
+          <div class="tx-quick-actions">
+            <button id="btn-manual-tx" class="btn btn-primary" data-admin-only="true">
+              <i data-lucide="plus"></i><span>تراکنش دستی</span>
+            </button>
+            <button id="btn-export-xlsx" class="btn btn-secondary">
+              <i data-lucide="file-spreadsheet"></i><span>Excel</span>
+            </button>
+            <button id="btn-export-csv" class="btn btn-secondary">
+              <i data-lucide="download"></i><span>CSV</span>
+            </button>
+          </div>
+        </div>
+
+        <div id="tx-filters-panel" class="toolbar tx-filters-panel">
+          <div class="filter-field filter-field-search">
+            <label for="tx-search">جستجو</label>
+            <input id="tx-search" type="text" placeholder="نام کاربری یا توضیحات..." />
+          </div>
+          <div class="filter-field">
+            <label for="tx-group-filter">گروه</label>
+            <select id="tx-group-filter"><option value="">همه گروه‌ها</option></select>
+          </div>
+          <div class="filter-field">
+            <label for="tx-plan-filter">پلن</label>
+            <select id="tx-plan-filter"><option value="">همه پلن‌ها</option></select>
+          </div>
+          <div class="filter-field">
+            <label for="tx-payment-filter">وضعیت پرداخت</label>
+            <select id="tx-payment-filter">
+              <option value="">همه وضعیت‌ها</option>
+              <option value="paid">پرداخت‌شده</option>
+              <option value="unpaid">پرداخت‌نشده (بدهکار)</option>
+              <option value="free">رایگان</option>
+            </select>
+          </div>
+          <div class="filter-field">
+            <label for="tx-date-from">از تاریخ</label>
+            <input id="tx-date-from" type="date" aria-label="از تاریخ" placeholder="از تاریخ" />
+          </div>
+          <div class="filter-field">
+            <label for="tx-date-to">تا تاریخ</label>
+            <input id="tx-date-to" type="date" aria-label="تا تاریخ" placeholder="تا تاریخ" />
+          </div>
+          <button id="btn-tx-clear-filters" class="btn btn-ghost filter-clear-btn">پاک کردن فیلترها</button>
         </div>
 
         <div id="tx-summary-bar" class="summary-bar">
@@ -914,7 +943,7 @@
     </div>
   </div>
 
-  <script src="/static/app.js?v=13"></script>
-  <script src="/static/features.js?v=13"></script>
+  <script src="/static/app.js?v=14"></script>
+  <script src="/static/features.js?v=14"></script>
 </body>
 </html>
