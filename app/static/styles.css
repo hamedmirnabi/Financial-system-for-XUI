@@ -270,7 +270,7 @@ svg.lucide {
 }
 
 .mobile-only {
-  display: none;
+  display: none !important;
 }
 
 .desktop-only {
@@ -1304,11 +1304,11 @@ textarea:focus {
   }
 
   .mobile-only {
-    display: inline-flex;
+    display: inline-flex !important;
   }
 
   .desktop-only {
-    display: none;
+    display: none !important;
   }
 
   .app-shell {
