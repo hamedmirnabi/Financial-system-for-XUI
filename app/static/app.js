@@ -629,23 +629,27 @@ async function openDrilldownModal(bucket) {
             </tr>
           </thead>
           <tbody>
-            ${res.items.map((tx) => `
+            ${res.items.map((tx) => {
+              const nextPay = tx.payment_status === "paid" ? "unpaid" : "paid";
+              return `
               <tr>
                 <td>${fmtDate(tx.created_at)}</td>
                 <td dir="ltr"><strong>${tx.email}</strong></td>
                 <td><span class="badge badge-info">${tx.group_name}</span></td>
                 <td><span class="badge ${tx.event_type === 'new_client' ? 'badge-info' : 'badge-success'}">${EVENT_LABELS[tx.event_type] || tx.event_type}</span></td>
                 <td>${tx.plan_name}</td>
-                <td><strong>${fmtMoney(tx.amount, tx.currency)}</strong></td>
+                <td class="num"><strong>${fmtMoney(tx.amount, tx.currency)}</strong></td>
                 <td>${tx.payment_status === 'paid' ? '<span class="badge badge-success">پرداخت‌شده</span>' : '<span class="badge badge-warn">بدهکار</span>'}</td>
                 <td>
                   <div class="btn-row">
+                    ${tx.payment_status !== 'free' ? `<button class="btn ${nextPay === 'paid' ? 'btn-success' : 'btn-secondary'} btn-sm" onclick="togglePay(${tx.id}, '${nextPay}', '${bucket}')">${nextPay === 'paid' ? 'تأیید پرداخت' : 'تغییر به بدهکار'}</button>` : ''}
                     ${canChange ? `<button class="btn btn-secondary btn-sm" onclick="openChangePlanModal(${tx.id}, '${tx.email}', ${tx.plan_id || 'null'}, ${tx.delta_days || 30}, ${tx.target_total_gb || 0}, ${tx.amount || 0}, '${tx.payment_status}', '${bucket}')">تغییر پلن</button>` : ''}
                     ${canDel ? `<button class="btn btn-danger btn-sm" onclick="deleteTransaction(${tx.id}, '${tx.email}', '${bucket}')">حذف</button>` : ''}
                   </div>
                 </td>
               </tr>
-            `).join("") || `<tr><td colspan="8" class="muted">تراکنشی در این بازه ثبت نشده است.</td></tr>`}
+            `;
+            }).join("") || `<tr><td colspan="8" class="muted">تراکنشی در این بازه ثبت نشده است.</td></tr>`}
           </tbody>
         </table>
       </div>
@@ -1266,11 +1270,14 @@ async function loadTransactions() {
   `).join("") || `<tr><td colspan="${admin ? 6 : 5}" class="muted">هنوز تسویه‌حسابی ثبت نشده است.</td></tr>`;
 }
 
-window.togglePay = async function (txId, status) {
+window.togglePay = async function (txId, status, reopenDrilldownBucket = "") {
   try {
     await api(`/api/transactions/${txId}/payment-status`, { method: "PATCH", body: { payment_status: status } });
     toast(status === "paid" ? "پرداخت تأیید شد و به درآمد اضافه گردید." : "به بدهکار تغییر یافت و از درآمد کسر شد.");
     await Promise.all([loadTransactions(), loadDashboard()]);
+    if (reopenDrilldownBucket) {
+      await openKpiDrilldown(reopenDrilldownBucket);
+    }
   } catch (err) { toast(err.message, "error"); }
 };
 

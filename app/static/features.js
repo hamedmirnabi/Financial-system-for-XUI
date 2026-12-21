@@ -696,14 +696,25 @@ function applyTableCardLabels(table) {
 }
 
 function initResponsiveTableCards() {
-  document.querySelectorAll(".table-wrap table").forEach((table) => {
+  const bindTable = (table) => {
     applyTableCardLabels(table);
     const tbody = table.querySelector("tbody");
     if (!tbody || tbody.dataset.cardObserved) return;
     tbody.dataset.cardObserved = "1";
     const obs = new MutationObserver(() => applyTableCardLabels(table));
     obs.observe(tbody, { childList: true, subtree: false });
-  });
+  };
+
+  document.querySelectorAll(".table-wrap table").forEach(bindTable);
+
+  const modalBody = document.getElementById("modal-body");
+  if (modalBody && !modalBody.dataset.cardObserved) {
+    modalBody.dataset.cardObserved = "1";
+    const modalObs = new MutationObserver(() => {
+      modalBody.querySelectorAll(".table-wrap table").forEach(bindTable);
+    });
+    modalObs.observe(modalBody, { childList: true, subtree: true });
+  }
 }
 
 // --- 7. Collapsible Mobile Filters for Transactions ---
