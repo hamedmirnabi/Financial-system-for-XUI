@@ -109,6 +109,7 @@ class GroupRuleOut(BaseModel):
 # --- Plans ---
 class PlanCreate(BaseModel):
     name: str = Field(min_length=1, max_length=128)
+    category: str = ""
     duration_days: int = Field(ge=0, le=3650)
     traffic_gb: float = Field(ge=0)
     price: float = Field(ge=0)
@@ -122,6 +123,7 @@ class PlanCreate(BaseModel):
 
 class PlanUpdate(BaseModel):
     name: str | None = Field(default=None, min_length=1, max_length=128)
+    category: str | None = None
     duration_days: int | None = Field(default=None, ge=0, le=3650)
     traffic_gb: float | None = Field(default=None, ge=0)
     price: float | None = Field(default=None, ge=0)
@@ -138,6 +140,7 @@ class PlanOut(BaseModel):
 
     id: int
     name: str
+    category: str = ""
     duration_days: int
     traffic_gb: float
     price: float

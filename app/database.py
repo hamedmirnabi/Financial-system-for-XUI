@@ -105,6 +105,13 @@ def ensure_sqlite_migrations(db_engine) -> None:
                 if col_name not in tx_cols:
                     conn.exec_driver_sql(ddl)
 
+        plan_cols = {
+            row[1]
+            for row in conn.exec_driver_sql("PRAGMA table_info(plans)").fetchall()
+        }
+        if plan_cols and "category" not in plan_cols:
+            conn.exec_driver_sql("ALTER TABLE plans ADD COLUMN category VARCHAR(32) NOT NULL DEFAULT ''")
+
 
 def get_db() -> Generator[Session, None, None]:
     db = SessionLocal()

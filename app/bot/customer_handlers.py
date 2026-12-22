@@ -360,7 +360,11 @@ async def show_plans_menu(
     *,
     order_type: str = "new",
     target_email: str = "",
+    category: str = "",
+    edit_msg_id: int | None = None,
 ) -> None:
+    from app.models import PLAN_CATEGORIES, PLAN_CATEGORY_LABELS, infer_plan_category
+
     bot_grp = ensure_bot_plans_group(db)
     plans = (
         db.query(Plan)
@@ -372,12 +376,57 @@ async def show_plans_menu(
         await api.send_message(chat_id, "در حال حاضر هیچ پلن فعالی در فروشگاه ربات تعریف نشده است.")
         return
 
-    rows: list[list[tuple[str, str]]] = []
-    for p in plans[:20]:
+    # Step 1: Show categories menu
+    if not category:
+        counts: dict[str, int] = {}
+        for p in plans:
+            c = infer_plan_category(p.duration_days, p.traffic_gb, p.category)
+            counts[c] = counts.get(c, 0) + 1
+
+        cat_buttons: list[tuple[str, str]] = []
+        for cat_key, cat_label in PLAN_CATEGORIES:
+            icon = "♾️" if cat_key == "unlimited" else "📅"
+            cnt = counts.get(cat_key, 0)
+            lbl = f"{icon} {cat_label}" + (f" ({cnt})" if cnt > 0 else "")
+            cat_buttons.append((lbl, f"buy_cat:{cat_key}:{order_type}:{target_email}"))
+
+        rows: list[list[tuple[str, str]]] = [
+            cat_buttons[i : i + 2] for i in range(0, len(cat_buttons), 2)
+        ]
+        title = (
+            f"🔄 <b>تمدید سرویس {target_email}</b>\nلطفاً ابتدا دسته‌بندی پلن را انتخاب کنید:"
+            if order_type == "renew"
+            else "🛒 <b>خرید سرویس جدید</b>\nلطفاً ابتدا دسته‌بندی مورد نظر را انتخاب کنید:"
+        )
+        if edit_msg_id:
+            await api.edit_message_text(chat_id, edit_msg_id, title, reply_markup=inline_kb(rows))
+        else:
+            await api.send_message(chat_id, title, reply_markup=inline_kb(rows))
+        return
+
+    # Step 2: Show plans inside the selected category
+    cat_label = PLAN_CATEGORY_LABELS.get(category, category)
+    cat_plans = [
+        p for p in plans if infer_plan_category(p.duration_days, p.traffic_gb, p.category) == category
+    ]
+    rows = []
+    for p in cat_plans[:20]:
         cb = f"buy_plan:{p.id}:{order_type}:{target_email}"
         rows.append([(f"📦 {p.name} — {fmt_money(p.price, p.currency)}", cb)])
-    title = f"🔄 <b>تمدید سرویس {target_email}</b>\nپلن مورد نظر را انتخاب کنید:" if order_type == "renew" else "🛒 <b>خرید سرویس جدید</b>\nلطفاً یکی از پلن‌های زیر را انتخاب کنید:"
-    await api.send_message(chat_id, title, reply_markup=inline_kb(rows))
+    rows.append([("🔙 بازگشت به دسته‌بندی‌ها", f"buy_cats_back:{order_type}:{target_email}")])
+
+    if not cat_plans:
+        title = f"📂 <b>دسته «{cat_label}»</b>\n\nدر حال حاضر پلن فعالی در این دسته‌بندی تعریف نشده است."
+    else:
+        title = (
+            f"🔄 <b>تمدید سرویس {target_email} — دسته {cat_label}</b>\nپلن مورد نظر را انتخاب کنید:"
+            if order_type == "renew"
+            else f"🛒 <b>پلن‌های دسته «{cat_label}»</b>\nپلن مورد نظر خود را انتخاب کنید:"
+        )
+    if edit_msg_id:
+        await api.edit_message_text(chat_id, edit_msg_id, title, reply_markup=inline_kb(rows))
+    else:
+        await api.send_message(chat_id, title, reply_markup=inline_kb(rows))
 
 
 async def _send_checkout_card(
@@ -701,6 +750,39 @@ async def handle_customer_callback(db: Session, api: TelegramBotAPI, cb: dict[st
         await api.answer_callback_query(cb_id)
         email = data.split(":", 1)[1]
         await show_plans_menu(db, api, chat_id, order_type="renew", target_email=email)
+        return True
+
+    if data.startswith("buy_cat:"):
+        await api.answer_callback_query(cb_id)
+        parts = data.split(":", 3)
+        cat_key = parts[1]
+        order_type = parts[2] if len(parts) > 2 else "new"
+        target_email = parts[3] if len(parts) > 3 else ""
+        await show_plans_menu(
+            db,
+            api,
+            chat_id,
+            order_type=order_type,
+            target_email=target_email,
+            category=cat_key,
+            edit_msg_id=msg.get("message_id"),
+        )
+        return True
+
+    if data.startswith("buy_cats_back:"):
+        await api.answer_callback_query(cb_id)
+        parts = data.split(":", 2)
+        order_type = parts[1] if len(parts) > 1 else "new"
+        target_email = parts[2] if len(parts) > 2 else ""
+        await show_plans_menu(
+            db,
+            api,
+            chat_id,
+            order_type=order_type,
+            target_email=target_email,
+            category="",
+            edit_msg_id=msg.get("message_id"),
+        )
         return True
 
     if data.startswith("buy_plan:"):

@@ -165,6 +165,7 @@ def ensure_bot_plans_group(db: Session):
         db.add(
             Plan(
                 name="یک ماهه 30 گیگ",
+                category="1m",
                 duration_days=30,
                 traffic_gb=30.0,
                 price=120000.0,

@@ -329,7 +329,7 @@ def list_bot_store_plans(
     db: Session = Depends(get_db),
 ) -> dict:
     from app.bot.state import ensure_bot_plans_group
-    from app.models import Plan
+    from app.models import Plan, infer_plan_category
 
     grp = ensure_bot_plans_group(db)
     plans = (
@@ -345,6 +345,7 @@ def list_bot_store_plans(
             {
                 "id": p.id,
                 "name": p.name,
+                "category": infer_plan_category(p.duration_days, p.traffic_gb, p.category),
                 "duration_days": p.duration_days,
                 "traffic_gb": p.traffic_gb,
                 "price": p.price,
@@ -364,7 +365,7 @@ async def create_bot_store_plan(
 ) -> dict:
     from app.bot.state import ensure_bot_plans_group
     from app.config import get_settings
-    from app.models import Plan
+    from app.models import Plan, infer_plan_category
 
     body = await request.json()
     name = str(body.get("name") or "").strip()
@@ -378,8 +379,10 @@ async def create_bot_store_plan(
         raise HTTPException(status_code=400, detail="مدت، حجم و قیمت باید عددی باشند.") from exc
 
     grp = ensure_bot_plans_group(db)
+    cat = infer_plan_category(max(days, 0), max(gb, 0.0), str(body.get("category") or ""))
     plan = Plan(
         name=name,
+        category=cat,
         duration_days=max(days, 0),
         traffic_gb=max(gb, 0.0),
         price=max(price, 0.0),
@@ -406,6 +409,7 @@ async def create_bot_store_plan(
         "plan": {
             "id": plan.id,
             "name": plan.name,
+            "category": plan.category,
             "duration_days": plan.duration_days,
             "traffic_gb": plan.traffic_gb,
             "price": plan.price,

@@ -1398,12 +1398,62 @@ window.deleteSettlement = async function (id) {
 };
 
 // --- Plans & Groups (Admin Only) ---
+const PLAN_CAT_LABELS = {
+  unlimited: "♾️ نامحدود",
+  "1m": "📅 یک ماهه",
+  "2m": "📅 دو ماهه",
+  "3m": "📅 سه ماهه",
+  "6m": "📅 شش ماهه",
+  "1y": "📅 یک ساله",
+};
+
+function planCatOptionsHtml(selected = "") {
+  return [
+    `<option value="" ${!selected ? "selected" : ""}>تشخیص خودکار</option>`,
+    ...Object.entries(PLAN_CAT_LABELS).map(
+      ([k, lbl]) => `<option value="${k}" ${selected === k ? "selected" : ""}>${lbl}</option>`
+    ),
+  ].join("");
+}
+
+function populatePlansGroupFilter() {
+  const sel = document.getElementById("plans-filter-group");
+  if (!sel) return;
+  const prev = sel.value || "all";
+  sel.innerHTML =
+    `<option value="all">همه گروه‌ها</option><option value="global">عمومی (بدون گروه)</option>` +
+    state.groups.map((g) => `<option value="${g.id}">${g.name}</option>`).join("");
+  if ([...sel.options].some((o) => o.value === prev)) sel.value = prev;
+  if (typeof window.syncCustomSelect === "function") window.syncCustomSelect(sel);
+}
+
 function renderPlansAndGroupsTables() {
-  document.getElementById("plans-table-body").innerHTML = state.plans.map((p) => `
+  populatePlansGroupFilter();
+  const grpVal = document.getElementById("plans-filter-group")?.value || "all";
+  const catVal = document.getElementById("plans-filter-category")?.value || "all";
+
+  const filtered = state.plans.filter((p) => {
+    if (grpVal === "global" && p.group_id !== null && p.group_id !== undefined) return false;
+    if (grpVal !== "all" && grpVal !== "global" && String(p.group_id) !== String(grpVal)) return false;
+    const pCat = p.category || "";
+    if (catVal !== "all" && pCat !== catVal) return false;
+    return true;
+  });
+
+  const countEl = document.getElementById("plans-filter-count");
+  if (countEl) {
+    countEl.textContent = `نمایش ${filtered.length.toLocaleString("fa-IR")} از ${state.plans.length.toLocaleString("fa-IR")} پلن`;
+  }
+
+  document.getElementById("plans-table-body").innerHTML = filtered.length
+    ? filtered
+        .map(
+          (p) => `
     <tr>
-      <td><strong>${p.name}</strong> ${!p.is_active ? '<span class="badge badge-muted">غیرفعال</span>' : ''}</td>
+      <td><strong>${p.name}</strong> ${!p.is_active ? '<span class="badge badge-muted">غیرفعال</span>' : ""}</td>
+      <td><span class="badge badge-secondary">${PLAN_CAT_LABELS[p.category] || p.category || "—"}</span></td>
       <td>${p.group_name ? `<span class="badge badge-info">${p.group_name}</span>` : '<span class="badge badge-muted">عمومی</span>'}</td>
-      <td>${p.duration_days} روز / ${p.traffic_gb || '∞'} GB</td>
+      <td>${p.duration_days} روز / ${p.traffic_gb || "∞"} GB</td>
       <td><strong>${fmtMoney(p.price, p.currency)}</strong></td>
       <td>
         <div class="btn-row">
@@ -1412,7 +1462,10 @@ function renderPlansAndGroupsTables() {
         </div>
       </td>
     </tr>
-  `).join("");
+  `
+        )
+        .join("")
+    : `<tr><td colspan="6" class="muted" style="text-align:center">هیچ پلنی با فیلتر انتخاب‌شده یافت نشد.</td></tr>`;
 
   document.getElementById("groups-table-body").innerHTML = state.groups.map((g) => `
     <tr>
@@ -1428,7 +1481,11 @@ function renderPlansAndGroupsTables() {
       </td>
     </tr>
   `).join("");
+  if (typeof window.applyMobileCardLabels === "function") window.applyMobileCardLabels();
 }
+
+document.getElementById("plans-filter-group")?.addEventListener("change", renderPlansAndGroupsTables);
+document.getElementById("plans-filter-category")?.addEventListener("change", renderPlansAndGroupsTables);
 
 window.openEditPlanModal = function (planId) {
   const plan = state.plans.find((p) => p.id === planId);
@@ -1436,7 +1493,10 @@ window.openEditPlanModal = function (planId) {
   const gOpts = state.groups.map((g) => `<option value="${g.id}" ${plan.group_id === g.id ? "selected" : ""}>${g.name}</option>`).join("");
   showModal(`ویرایش پلن: ${plan.name}`, `
     <form id="edit-plan-form">
-      <div class="form-group"><label>نام پلن</label><input id="ep-name" value="${plan.name}" required /></div>
+      <div class="form-row">
+        <div class="form-group"><label>نام پلن</label><input id="ep-name" value="${plan.name}" required /></div>
+        <div class="form-group"><label>دسته‌بندی</label><select id="ep-category">${planCatOptionsHtml(plan.category || "")}</select></div>
+      </div>
       <div class="form-row">
         <div class="form-group"><label>مدت (روز)</label><input id="ep-days" type="number" min="0" value="${plan.duration_days}" required /></div>
         <div class="form-group"><label>حجم (GB — صفر=نامحدود)</label><input id="ep-gb" type="number" min="0" step="0.5" value="${plan.traffic_gb}" required /></div>
@@ -1464,6 +1524,7 @@ window.openEditPlanModal = function (planId) {
         method: "PUT",
         body: {
           name: document.getElementById("ep-name").value,
+          category: document.getElementById("ep-category").value,
           duration_days: Number(document.getElementById("ep-days").value),
           traffic_gb: Number(document.getElementById("ep-gb").value),
           price: Number(document.getElementById("ep-price").value),
@@ -1964,7 +2025,10 @@ document.getElementById("btn-new-plan").addEventListener("click", () => {
   const gOpts = state.groups.map((g) => `<option value="${g.id}">${g.name}</option>`).join("");
   showModal("تعریف پلن ثابت جدید", `
     <form id="new-plan-form">
-      <div class="form-group"><label>نام پلن</label><input id="np-name" placeholder="مثلاً ۱ ماهه ۶۰ گیگ" required /></div>
+      <div class="form-row">
+        <div class="form-group"><label>نام پلن</label><input id="np-name" placeholder="مثلاً یک ماهه ۳۰ گیگ" required /></div>
+        <div class="form-group"><label>دسته‌بندی</label><select id="np-category">${planCatOptionsHtml("")}</select></div>
+      </div>
       <div class="form-row">
         <div class="form-group"><label>مدت (روز)</label><input id="np-days" type="number" min="0" value="30" required /></div>
         <div class="form-group"><label>حجم (GB — صفر=نامحدود)</label><input id="np-gb" type="number" min="0" step="0.5" value="50" required /></div>
@@ -1984,6 +2048,7 @@ document.getElementById("btn-new-plan").addEventListener("click", () => {
         method: "POST",
         body: {
           name: document.getElementById("np-name").value,
+          category: document.getElementById("np-category").value,
           duration_days: Number(document.getElementById("np-days").value),
           traffic_gb: Number(document.getElementById("np-gb").value),
           price: Number(document.getElementById("np-price").value),

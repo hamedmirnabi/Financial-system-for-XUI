@@ -163,10 +163,14 @@ def test_customer_purchase_discount_and_admin_approval(bot_env):
     db.commit()
 
     async def scenario():
-        # 1. Customer starts bot & opens Buy menu
+        # 1. Customer starts bot & opens Buy menu -> sees 6 categories first
         await process_update(db, api, _msg_update(customer_id, "/start"))
         await process_update(db, api, _msg_update(customer_id, "🛒 خرید سرویس جدید"))
-        assert any("انتخاب پلن" in m["text"] or "پلن" in m["text"] for m in api.messages)
+        assert any("دسته‌بندی" in m["text"] for m in api.messages)
+
+        # 1b. Customer clicks 'یک ماهه' category -> sees plans in '1m' category
+        await process_update(db, api, _cb_update(customer_id, "buy_cat:1m:new:"))
+        assert any("یک ماهه" in e["text"] for e in api.edits)
 
         # 2. Select plan & apply discount code SAVE20 -> creates BotOrder and shows card checkout
         await process_update(db, api, _cb_update(customer_id, f"buy_plan:{plan.id}:new:"))

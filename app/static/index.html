@@ -509,11 +509,28 @@
               <h3><i data-lucide="layers"></i><span>پلن‌های ثابت</span></h3>
               <button id="btn-new-plan" class="btn btn-primary btn-sm"><i data-lucide="plus"></i><span>پلن جدید</span></button>
             </div>
+            <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;padding:10px 14px;border-bottom:1px solid var(--border, #e2e8f0);">
+              <select id="plans-filter-group" style="min-width:160px;">
+                <option value="all">همه گروه‌ها</option>
+                <option value="global">عمومی (بدون گروه)</option>
+              </select>
+              <select id="plans-filter-category" style="min-width:160px;">
+                <option value="all">همه دسته‌بندی‌ها</option>
+                <option value="unlimited">♾️ نامحدود</option>
+                <option value="1m">📅 یک ماهه</option>
+                <option value="2m">📅 دو ماهه</option>
+                <option value="3m">📅 سه ماهه</option>
+                <option value="6m">📅 شش ماهه</option>
+                <option value="1y">📅 یک ساله</option>
+              </select>
+              <span id="plans-filter-count" class="muted" style="margin-right:auto;font-size:0.85rem;"></span>
+            </div>
             <div class="table-wrap">
               <table>
                 <thead>
                   <tr>
                     <th>نام پلن</th>
+                    <th>دسته‌بندی</th>
                     <th>گروه</th>
                     <th>مدت / حجم</th>
                     <th>قیمت</th>
@@ -947,6 +964,18 @@
                 <input id="bot-plan-name" type="text" placeholder="مثلاً: یک ماهه 30 گیگ" />
               </div>
               <div class="form-group" style="margin-bottom:0;">
+                <label for="bot-plan-category">دسته‌بندی</label>
+                <select id="bot-plan-category">
+                  <option value="">تشخیص خودکار</option>
+                  <option value="unlimited">♾️ نامحدود</option>
+                  <option value="1m">📅 یک ماهه</option>
+                  <option value="2m">📅 دو ماهه</option>
+                  <option value="3m">📅 سه ماهه</option>
+                  <option value="6m">📅 شش ماهه</option>
+                  <option value="1y">📅 یک ساله</option>
+                </select>
+              </div>
+              <div class="form-group" style="margin-bottom:0;">
                 <label for="bot-plan-days">مدت (روز)</label>
                 <input id="bot-plan-days" type="number" min="0" value="30" />
               </div>
@@ -967,6 +996,7 @@
                 <thead>
                   <tr>
                     <th>نام پلن</th>
+                    <th>دسته‌بندی</th>
                     <th>مدت (روز)</th>
                     <th>حجم</th>
                     <th>قیمت</th>
@@ -1069,7 +1099,7 @@
     </div>
   </div>
 
-  <script src="/static/app.js?v=15"></script>
-  <script src="/static/features.js?v=21"></script>
+  <script src="/static/app.js?v=16"></script>
+  <script src="/static/features.js?v=22"></script>
 </body>
 </html>

@@ -56,11 +56,41 @@ class GroupRule(Base):
     plans: Mapped[list["Plan"]] = relationship("Plan", back_populates="group", cascade="all, delete-orphan")
 
 
+PLAN_CATEGORIES: list[tuple[str, str]] = [
+    ("unlimited", "نامحدود"),
+    ("1m", "یک ماهه"),
+    ("2m", "دو ماهه"),
+    ("3m", "سه ماهه"),
+    ("6m", "شش ماهه"),
+    ("1y", "یک ساله"),
+]
+PLAN_CATEGORY_LABELS: dict[str, str] = dict(PLAN_CATEGORIES)
+
+
+def infer_plan_category(duration_days: int, traffic_gb: float, explicit: str = "") -> str:
+    exp = (explicit or "").strip().lower()
+    if exp in PLAN_CATEGORY_LABELS:
+        return exp
+    if float(traffic_gb or 0) <= 0 or int(duration_days or 0) <= 0:
+        return "unlimited"
+    d = int(duration_days)
+    if d >= 300:
+        return "1y"
+    if d >= 150:
+        return "6m"
+    if d >= 75:
+        return "3m"
+    if d >= 45:
+        return "2m"
+    return "1m"
+
+
 class Plan(Base):
     __tablename__ = "plans"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     name: Mapped[str] = mapped_column(String(128), nullable=False)
+    category: Mapped[str] = mapped_column(String(32), default="", nullable=False, index=True)
     duration_days: Mapped[int] = mapped_column(Integer, default=30, nullable=False)
     traffic_gb: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)  # 0 means unlimited
     price: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)

@@ -631,6 +631,15 @@ document.getElementById("btn-save-bot-store")?.addEventListener("click", async (
   }
 });
 
+const BOT_PLAN_CAT_LABELS = {
+  unlimited: "♾️ نامحدود",
+  "1m": "📅 یک ماهه",
+  "2m": "📅 دو ماهه",
+  "3m": "📅 سه ماهه",
+  "6m": "📅 شش ماهه",
+  "1y": "📅 یک ساله",
+};
+
 window.loadBotStorePlans = async function loadBotStorePlans() {
   const tbody = document.getElementById("bot-plans-table-body");
   if (!tbody) return;
@@ -644,6 +653,7 @@ window.loadBotStorePlans = async function loadBotStorePlans() {
           .map(
             (p) => `<tr>
               <td><strong>${esc(p.name)}</strong></td>
+              <td><span class="badge badge-secondary">${BOT_PLAN_CAT_LABELS[p.category] || esc(p.category || "—")}</span></td>
               <td class="num">${Number(p.duration_days || 0).toLocaleString("fa-IR")}</td>
               <td class="num">${Number(p.traffic_gb || 0) > 0 ? `${Number(p.traffic_gb).toLocaleString("fa-IR")} GB` : "نامحدود"}</td>
               <td class="num">${Number(p.price || 0).toLocaleString("fa-IR")} ${esc(p.currency || "تومان")}</td>
@@ -655,10 +665,10 @@ window.loadBotStorePlans = async function loadBotStorePlans() {
             </tr>`
           )
           .join("")
-      : `<tr><td colspan="6" class="muted" style="text-align:center">هنوز پلنی برای فروشگاه ربات تعریف نشده است.</td></tr>`;
+      : `<tr><td colspan="7" class="muted" style="text-align:center">هنوز پلنی برای فروشگاه ربات تعریف نشده است.</td></tr>`;
     if (typeof window.applyMobileCardLabels === "function") window.applyMobileCardLabels();
   } catch (err) {
-    tbody.innerHTML = `<tr><td colspan="6" class="muted" style="text-align:center">${esc(err.message)}</td></tr>`;
+    tbody.innerHTML = `<tr><td colspan="7" class="muted" style="text-align:center">${esc(err.message)}</td></tr>`;
   }
 };
 
@@ -695,6 +705,7 @@ document.getElementById("btn-add-bot-plan")?.addEventListener("click", async () 
       method: "POST",
       body: {
         name,
+        category: document.getElementById("bot-plan-category")?.value || "",
         duration_days: Number(document.getElementById("bot-plan-days")?.value || 30),
         traffic_gb: Number(document.getElementById("bot-plan-gb")?.value || 0),
         price: Number(document.getElementById("bot-plan-price")?.value || 0),

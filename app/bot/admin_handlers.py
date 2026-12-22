@@ -367,19 +367,36 @@ async def _show_client_detail(db: Session, api: TelegramBotAPI, chat_id: str, em
 # ─────────────────────────── 4. Plans & Discount Codes ───────────────────────────
 
 async def _show_plans_admin(db: Session, api: TelegramBotAPI, chat_id: str, edit_msg_id: int | None = None) -> None:
-    plans = db.query(Plan).order_by(Plan.is_active.desc(), Plan.price.asc()).limit(15).all()
+    from app.models import PLAN_CATEGORY_LABELS, infer_plan_category
+
+    grp = ensure_bot_plans_group(db)
+    plans = (
+        db.query(Plan)
+        .filter(Plan.group_id == grp.id)
+        .order_by(Plan.is_active.desc(), Plan.price.asc(), Plan.id.asc())
+        .all()
+    )
     dcs = db.query(DiscountCode).order_by(DiscountCode.id.desc()).limit(8).all()
 
-    lines = ["🏷 <b>پلن‌های تعرفه و کدهای تخفیف</b>\n"]
-    rows: list[list[tuple[str, str]]] = [
-        [("🛒 پلن‌های اختصاصی فروشگاه ربات", "adm_bot_plans")],
-        [("➕ پلن عمومی جدید", "adm_plan_new"), ("🎟 کد تخفیف جدید", "adm_dc_new")],
+    lines = [
+        f"🏷 <b>پلن‌های فروشگاه ربات ({grp.name}) و کدهای تخفیف</b>\n",
+        "<i>فقط پلن‌های گروه اختصاصی ربات در اینجا نمایش داده می‌شوند:</i>\n",
     ]
-    for p in plans:
-        st = "🟢" if p.is_active else "⚪"
-        gb = f"{p.traffic_gb:g}GB" if p.traffic_gb > 0 else "نامحدود"
-        lines.append(f"{st} <b>{p.name}</b> — {p.duration_days} روز / {gb} — {fmt_money(p.price, p.currency)}")
-        rows.append([(f"{'🔴 غیرفعال' if p.is_active else '🟢 فعال'} «{p.name[:20]}»", f"adm_plan_tog:{p.id}")])
+    rows: list[list[tuple[str, str]]] = [
+        [("➕ پلن جدید فروشگاه ربات", "adm_bot_plan_new"), ("🎟 کد تخفیف جدید", "adm_dc_new")],
+    ]
+    if not plans:
+        lines.append("هنوز پلنی برای فروشگاه ربات تعریف نشده است.")
+    else:
+        for p in plans:
+            st = "🟢" if p.is_active else "⚪"
+            cat_key = infer_plan_category(p.duration_days, p.traffic_gb, p.category)
+            cat_lbl = PLAN_CATEGORY_LABELS.get(cat_key, cat_key)
+            lines.append(f"{st} <b>{p.name}</b> [{cat_lbl}] — <b>{fmt_money(p.price, p.currency)}</b>")
+            rows.append([
+                (f"{'🔴 غیرفعال' if p.is_active else '🟢 فعال'} «{p.name[:16]}»", f"adm_bplan_tog:{p.id}"),
+                ("🗑 حذف", f"adm_bplan_del:{p.id}"),
+            ])
 
     if dcs:
         lines.append("\n<b>کدهای تخفیف:</b>")
@@ -396,37 +413,7 @@ async def _show_plans_admin(db: Session, api: TelegramBotAPI, chat_id: str, edit
 
 
 async def _show_bot_plans_admin(db: Session, api: TelegramBotAPI, chat_id: str, edit_msg_id: int | None = None) -> None:
-    grp = ensure_bot_plans_group(db)
-    plans = (
-        db.query(Plan)
-        .filter(Plan.group_id == grp.id)
-        .order_by(Plan.is_active.desc(), Plan.price.asc(), Plan.id.asc())
-        .all()
-    )
-    lines = [
-        f"🛒 <b>پلن‌های اختصاصی فروشگاه ربات</b> (گروه: <code>{grp.name}</code>)\n",
-        "<i>مشتریان در بخش «خرید سرویس جدید» فقط پلن‌های فعال همین لیست را می‌بینند:</i>\n",
-    ]
-    rows: list[list[tuple[str, str]]] = [
-        [("➕ افزودن پلن جدید فروشگاه ربات", "adm_bot_plan_new")],
-    ]
-    if not plans:
-        lines.append("هنوز پلنی برای فروشگاه ربات تعریف نشده است.")
-    else:
-        for p in plans:
-            st = "🟢" if p.is_active else "⚪"
-            gb = f"{p.traffic_gb:g} GB" if p.traffic_gb > 0 else "نامحدود"
-            lines.append(f"{st} <b>{p.name}</b> — {p.duration_days} روز / {gb} — <b>{fmt_money(p.price, p.currency)}</b>")
-            rows.append([
-                (f"{'🔴 غیرفعال' if p.is_active else '🟢 فعال'} «{p.name[:16]}»", f"adm_bplan_tog:{p.id}"),
-                ("🗑 حذف", f"adm_bplan_del:{p.id}"),
-            ])
-    rows.append([("🔙 بازگشت به پلن‌ها", "adm_plans"), ("🏠 پنل مدیریت", "adm_menu")])
-    text = "\n".join(lines)
-    if edit_msg_id:
-        await api.edit_message_text(chat_id, edit_msg_id, text, reply_markup=inline_kb(rows))
-    else:
-        await api.send_message(chat_id, text, reply_markup=inline_kb(rows))
+    await _show_plans_admin(db, api, chat_id, edit_msg_id=edit_msg_id)
 
 
 # ─────────────────────────── 5. Resellers & Allowed Inbounds ───────────────────────────
@@ -879,13 +866,34 @@ async def handle_admin_callback(db: Session, api: TelegramBotAPI, callback: dict
         return True
 
     if data == "adm_bot_plan_new":
-        set_session(db, chat_id, "adm_bot_plan_new", {})
+        from app.models import PLAN_CATEGORIES
+
+        btns = [
+            (f"{'♾️' if k == 'unlimited' else '📅'} {lbl}", f"adm_bp_cat:{k}")
+            for k, lbl in PLAN_CATEGORIES
+        ]
+        rows = [btns[i : i + 2] for i in range(0, len(btns), 2)]
+        rows.append([("🔙 بازگشت", "adm_plans")])
+        await api.edit_message_text(
+            chat_id,
+            msg_id,
+            "🛒 <b>تعریف پلن اختصاصی فروشگاه ربات (مرحله ۱ از ۲)</b>\n\nابتدا دسته‌بندی پلن را انتخاب کنید:",
+            reply_markup=inline_kb(rows),
+        )
+        return True
+
+    if data.startswith("adm_bp_cat:"):
+        from app.models import PLAN_CATEGORY_LABELS
+
+        cat_key = data.split(":", 1)[1]
+        cat_lbl = PLAN_CATEGORY_LABELS.get(cat_key, cat_key)
+        set_session(db, chat_id, "adm_bot_plan_new", {"category": cat_key})
         await api.send_message(
             chat_id,
-            "🛒 <b>تعریف پلن اختصاصی فروشگاه ربات</b>\n\n"
-            "در یک خط با <code>|</code> ارسال کنید:\n"
+            f"🛒 <b>تعریف پلن در دسته «{cat_lbl}» (مرحله ۲ از ۲)</b>\n\n"
+            "اطلاعات پلن را در یک خط با <code>|</code> ارسال کنید:\n"
             "<code>نام پلن | روز | حجمGB | قیمت</code>\n\n"
-            "مثال:\n<code>یک ماهه 30 گیگ | 30 | 30 | 120000</code>",
+            "مثال:\n<code>یک ماهه 30 گیگ | 30 | 30 | 250000</code>",
         )
         return True
 
@@ -1412,10 +1420,14 @@ async def handle_admin_message(db: Session, api: TelegramBotAPI, message: dict[s
         except ValueError:
             await api.send_message(chat_id, "⚠️ روز، حجم و قیمت باید عدد باشند.")
             return True
+        from app.models import infer_plan_category
+
         grp = ensure_bot_plans_group(db)
+        cat = infer_plan_category(days, gb, str(sdata.get("category") or ""))
         db.add(
             Plan(
                 name=name,
+                category=cat,
                 duration_days=days,
                 traffic_gb=gb,
                 price=price,

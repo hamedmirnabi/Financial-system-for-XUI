@@ -113,8 +113,11 @@ def preview_group_matching(
 
 # --- Plans ---
 def _plan_to_out(plan: Plan) -> PlanOut:
+    from app.models import infer_plan_category
+
     out = PlanOut.model_validate(plan)
     out.group_name = plan.group.name if plan.group else None
+    out.category = infer_plan_category(plan.duration_days, plan.traffic_gb, plan.category)
     return out
 
 
@@ -154,10 +157,14 @@ def create_plan(
     _admin: AdminUser = Depends(require_super_admin),
     db: Session = Depends(get_db),
 ) -> PlanOut:
+    from app.models import infer_plan_category
+
     if payload.group_id is not None:
         if not db.query(GroupRule).filter(GroupRule.id == payload.group_id).first():
             raise HTTPException(status_code=404, detail="گروه انتخاب‌شده وجود ندارد.")
-    plan = Plan(**payload.model_dump())
+    data = payload.model_dump()
+    data["category"] = infer_plan_category(data["duration_days"], data["traffic_gb"], data.get("category", ""))
+    plan = Plan(**data)
     db.add(plan)
     db.commit()
     db.refresh(plan)
@@ -171,6 +178,8 @@ def update_plan(
     _admin: AdminUser = Depends(require_super_admin),
     db: Session = Depends(get_db),
 ) -> PlanOut:
+    from app.models import infer_plan_category
+
     plan = db.query(Plan).filter(Plan.id == plan_id).first()
     if not plan:
         raise HTTPException(status_code=404, detail="پلن یافت نشد.")
@@ -180,6 +189,7 @@ def update_plan(
             raise HTTPException(status_code=404, detail="گروه انتخاب‌شده وجود ندارد.")
     for k, v in data.items():
         setattr(plan, k, v)
+    plan.category = infer_plan_category(plan.duration_days, plan.traffic_gb, plan.category)
     db.commit()
     db.refresh(plan)
     return _plan_to_out(plan)
