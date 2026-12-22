@@ -115,12 +115,25 @@ def generate_bot_username(prefix: str = "wd") -> str:
     return f"{clean}_{secrets.token_hex(3)}"
 
 
-def main_reply_keyboard(is_admin: bool, test_enabled: bool = False) -> dict[str, Any]:
-    rows: list[list[dict[str, str]]] = [
-        [{"text": "🛒 خرید سرویس جدید"}, {"text": "📦 سرویس‌های من"}],
-        [{"text": "🧾 سفارش‌های من"}, {"text": "📖 راهنمای اتصال"}],
-    ]
-    row3: list[dict[str, str]] = [{"text": "💬 پشتیبانی"}]
+def get_miniapp_url(db: Session) -> str:
+    cfg = get_notification_config(db)
+    base = (cfg.get("portal_base_url") or "https://acc.sadraguard.ir").strip().rstrip("/")
+    if base and not base.startswith(("http://", "https://")):
+        base = f"https://{base}"
+    return f"{base}/miniapp"
+
+
+def main_reply_keyboard(
+    is_admin: bool,
+    test_enabled: bool = False,
+    miniapp_url: str = "",
+) -> dict[str, Any]:
+    rows: list[list[dict[str, Any]]] = []
+    if (miniapp_url or "").startswith("https://"):
+        rows.append([{"text": "🛍 باز کردن فروشگاه (مینی‌اپ)", "web_app": {"url": miniapp_url}}])
+    rows.append([{"text": "🛒 خرید سرویس جدید"}, {"text": "📦 سرویس‌های من"}])
+    rows.append([{"text": "🧾 سفارش‌های من"}, {"text": "📖 راهنمای اتصال"}])
+    row3: list[dict[str, Any]] = [{"text": "💬 پشتیبانی"}]
     if test_enabled:
         row3.insert(0, {"text": "🧪 اکانت تست رایگان"})
     rows.append(row3)

@@ -17,6 +17,7 @@ from app.routers import (
     clients_router,
     dashboard_router,
     finance_router,
+    miniapp_router,
     monitoring_router,
     nodes_router,
     portal_router,
@@ -133,6 +134,7 @@ def create_app() -> FastAPI:
     app.include_router(monitoring_router.router)
     app.include_router(portal_router.router)
     app.include_router(nodes_router.router)
+    app.include_router(miniapp_router.router)
 
     @app.get("/api/health")
     def health() -> dict:

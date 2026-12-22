@@ -1,0 +1,239 @@
+<!DOCTYPE html>
+<html lang="fa" dir="rtl">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <title>WarpDrive — فروشگاه هوشمند</title>
+  <script src="https://telegram.org/js/telegram-web-app.js"></script>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Vazirmatn:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+  <script src="https://cdn.jsdelivr.net/npm/qrcodejs@1.0.0/qrcode.min.js"></script>
+  <script src="https://unpkg.com/lucide@0.468.0/dist/umd/lucide.min.js"></script>
+  <link rel="stylesheet" href="/static/miniapp.css?v=1" />
+</head>
+<body>
+  <div id="ma-toast" class="ma-toast hidden"></div>
+
+  <!-- Loading Splash -->
+  <div id="ma-loader" class="ma-loader">
+    <div class="ma-loader-ring"></div>
+    <p>در حال اتصال به فروشگاه WarpDrive...</p>
+  </div>
+
+  <!-- Auth Error Fallback (if opened outside Telegram) -->
+  <div id="ma-error-view" class="ma-error-view hidden">
+    <div class="ma-error-card">
+      <div class="ma-error-icon"><i data-lucide="shield-alert"></i></div>
+      <h2>ورود از طریق ربات تلگرام</h2>
+      <p id="ma-error-msg">لطفاً این مینی‌اپ را مستقیماً از داخل ربات تلگرام باز کنید.</p>
+      <button type="button" class="ma-btn ma-btn-primary" onclick="location.reload()">تلاش مجدد</button>
+    </div>
+  </div>
+
+  <!-- Main App Shell -->
+  <div id="ma-app" class="ma-app hidden">
+    <header class="ma-header">
+      <div class="ma-header-brand">
+        <div class="ma-logo"><i data-lucide="zap"></i></div>
+        <div>
+          <h1 class="ma-greeting" id="ma-greeting">سلام!</h1>
+          <span class="ma-sub" id="ma-sub">فروشگاه هوشمند WarpDrive</span>
+        </div>
+      </div>
+      <button type="button" id="ma-refresh-btn" class="ma-icon-btn" title="بروزرسانی">
+        <i data-lucide="refresh-cw"></i>
+      </button>
+    </header>
+
+    <main class="ma-main">
+      <!-- TAB 1: Storefront -->
+      <section id="panel-store" class="ma-panel active">
+        <!-- Optional Free Test Banner -->
+        <div id="ma-test-banner" class="ma-test-banner hidden">
+          <div class="ma-test-info">
+            <span class="ma-test-badge">رایگان</span>
+            <h3>اکانت تست رایگان</h3>
+            <p id="ma-test-desc">قبل از خرید، سرعت و کیفیت را امتحان کنید.</p>
+          </div>
+          <button type="button" id="ma-btn-test" class="ma-btn ma-btn-glass">دریافت تست</button>
+        </div>
+
+        <!-- Category Filter Pills -->
+        <div class="ma-cats-wrap">
+          <div id="ma-cat-pills" class="ma-cat-pills"></div>
+        </div>
+
+        <!-- Plans Grid -->
+        <div id="ma-plans-list" class="ma-plans-list"></div>
+      </section>
+
+      <!-- TAB 2: My Services -->
+      <section id="panel-services" class="ma-panel">
+        <div class="ma-section-head">
+          <h2>سرویس‌های من</h2>
+          <span class="ma-pill-count" id="ma-svc-count">۰ اشتراک</span>
+        </div>
+        <div id="ma-services-list" class="ma-stack"></div>
+      </section>
+
+      <!-- TAB 3: My Orders -->
+      <section id="panel-orders" class="ma-panel">
+        <div class="ma-section-head">
+          <h2>سفارش‌های من</h2>
+          <span class="ma-pill-count" id="ma-ord-count">۰ سفارش</span>
+        </div>
+        <div id="ma-orders-list" class="ma-stack"></div>
+      </section>
+
+      <!-- TAB 4: Guide & Support -->
+      <section id="panel-guide" class="ma-panel">
+        <div class="ma-section-head">
+          <h2>راهنمای اتصال و پشتیبانی</h2>
+        </div>
+        <div class="ma-os-tabs">
+          <button type="button" class="ma-os-tab active" data-os="android">اندروید</button>
+          <button type="button" class="ma-os-tab" data-os="ios">آیفون</button>
+          <button type="button" class="ma-os-tab" data-os="windows">ویندوز</button>
+          <button type="button" class="ma-os-tab" data-os="macos">مک</button>
+        </div>
+        <div id="ma-guide-card" class="ma-card ma-guide-card"></div>
+
+        <div class="ma-card ma-support-card">
+          <div class="ma-support-head">
+            <div class="ma-support-icon"><i data-lucide="headphones"></i></div>
+            <div>
+              <h3>پشتیبانی آنلاین</h3>
+              <p class="ma-muted" id="ma-support-desc">در صورت بروز هرگونه سوال یا مشکل با ما در ارتباط باشید.</p>
+            </div>
+          </div>
+          <a id="ma-support-link" href="#" target="_blank" class="ma-btn ma-btn-primary ma-btn-full hidden">
+            <i data-lucide="send"></i><span>ارسال پیام به پشتیبانی</span>
+          </a>
+        </div>
+      </section>
+    </main>
+
+    <!-- Bottom Navigation -->
+    <nav class="ma-bottom-nav">
+      <button type="button" class="ma-nav-btn active" data-panel="store">
+        <i data-lucide="shopping-bag"></i>
+        <span>فروشگاه</span>
+      </button>
+      <button type="button" class="ma-nav-btn" data-panel="services">
+        <i data-lucide="shield-check"></i>
+        <span>سرویس‌ها</span>
+      </button>
+      <button type="button" class="ma-nav-btn" data-panel="orders">
+        <i data-lucide="receipt"></i>
+        <span>سفارش‌ها</span>
+      </button>
+      <button type="button" class="ma-nav-btn" data-panel="guide">
+        <i data-lucide="book-open"></i>
+        <span>راهنما</span>
+      </button>
+    </nav>
+  </div>
+
+  <!-- Checkout Bottom Sheet -->
+  <div id="ma-sheet-backdrop" class="ma-sheet-backdrop hidden">
+    <div class="ma-sheet" id="ma-checkout-sheet">
+      <div class="ma-sheet-handle"></div>
+      <div class="ma-sheet-head">
+        <div>
+          <h3 id="co-title">تکمیل خرید</h3>
+          <p class="ma-muted" id="co-subtitle">—</p>
+        </div>
+        <button type="button" id="co-close" class="ma-icon-btn"><i data-lucide="x"></i></button>
+      </div>
+
+      <div class="ma-sheet-body">
+        <!-- Interactive Bank Card -->
+        <div class="ma-bank-card">
+          <div class="ma-bank-top">
+            <span class="ma-bank-label">کارت‌به‌کارت</span>
+            <i data-lucide="credit-card"></i>
+          </div>
+          <div class="ma-bank-number" id="co-card-number" dir="ltr">---- ---- ---- ----</div>
+          <div class="ma-bank-bottom">
+            <span id="co-card-holder">—</span>
+            <button type="button" id="co-copy-card" class="ma-copy-chip">
+              <i data-lucide="copy"></i><span>کپی شماره کارت</span>
+            </button>
+          </div>
+        </div>
+
+        <!-- Discount Code Row -->
+        <div class="ma-discount-row">
+          <input id="co-discount-input" type="text" placeholder="کد تخفیف دارید؟ (اختیاری)" dir="ltr" />
+          <button type="button" id="co-apply-discount" class="ma-btn ma-btn-secondary">اعمال</button>
+        </div>
+        <div id="co-discount-msg" class="ma-discount-msg hidden"></div>
+
+        <!-- Price Summary -->
+        <div class="ma-price-box">
+          <div class="ma-price-line">
+            <span>مبلغ پلن</span>
+            <strong id="co-base-price">—</strong>
+          </div>
+          <div class="ma-price-line ma-discount-line hidden" id="co-disc-line">
+            <span>تخفیف</span>
+            <strong id="co-disc-val">—</strong>
+          </div>
+          <div class="ma-price-line ma-price-total">
+            <span>مبلغ قابل پرداخت</span>
+            <strong id="co-final-price">—</strong>
+          </div>
+        </div>
+
+        <!-- Receipt Upload -->
+        <div class="ma-upload-box">
+          <label for="co-receipt-file" class="ma-upload-dropzone" id="co-dropzone">
+            <input id="co-receipt-file" type="file" accept="image/*" hidden />
+            <div id="co-upload-placeholder">
+              <i data-lucide="image-plus"></i>
+              <span>آپلود تصویر رسید واریز (از گالری)</span>
+            </div>
+            <img id="co-receipt-preview" class="ma-receipt-preview hidden" alt="پیش‌نمایش رسید" />
+          </label>
+          <input id="co-receipt-text" type="text" class="ma-input" placeholder="شماره پیگیری یا توضیح واریز (اختیاری در صورت آپلود عکس)" />
+        </div>
+
+        <button type="button" id="co-submit-order" class="ma-btn ma-btn-primary ma-btn-full ma-btn-lg">
+          <i data-lucide="check-circle"></i><span>ارسال رسید و ثبت سفارش</span>
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- QR & Account Delivery Modal -->
+  <div id="ma-qr-backdrop" class="ma-sheet-backdrop hidden">
+    <div class="ma-sheet ma-qr-sheet">
+      <div class="ma-sheet-handle"></div>
+      <div class="ma-sheet-head">
+        <div>
+          <h3 id="qr-title">کد QR اتصال</h3>
+          <p class="ma-muted" id="qr-sub">—</p>
+        </div>
+        <button type="button" id="qr-close" class="ma-icon-btn"><i data-lucide="x"></i></button>
+      </div>
+      <div class="ma-sheet-body ma-qr-body">
+        <div id="ma-qr-box" class="ma-qr-box"></div>
+        <div class="ma-sub-copy-box">
+          <code id="qr-sub-url" dir="ltr"></code>
+        </div>
+        <div class="ma-qr-actions">
+          <button type="button" id="qr-copy-btn" class="ma-btn ma-btn-primary ma-btn-full">
+            <i data-lucide="copy"></i><span>کپی لینک اشتراک</span>
+          </button>
+          <a id="qr-portal-btn" href="#" target="_blank" class="ma-btn ma-btn-secondary ma-btn-full hidden">
+            <i data-lucide="external-link"></i><span>باز کردن پنل هوشمند</span>
+          </a>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script src="/static/miniapp.js?v=1"></script>
+</body>
+</html>

@@ -16,6 +16,7 @@ from app.bot.state import (
     fmt_money,
     generate_bot_username,
     get_admin_chat_ids,
+    get_miniapp_url,
     get_session,
     inline_kb,
     is_bot_admin,
@@ -505,7 +506,11 @@ async def handle_customer_message(db: Session, api: TelegramBotAPI, msg: dict[st
         await api.send_message(
             chat_id,
             "سلام 👋 به ربات فروش و مدیریت اشتراک <b>WarpDrive</b> خوش آمدید.\nاز منوی زیر گزینه مورد نظر خود را انتخاب کنید:",
-            reply_markup=main_reply_keyboard(admin_flag, test_enabled=bool(cfg.get("bot_test_enabled"))),
+            reply_markup=main_reply_keyboard(
+                admin_flag,
+                test_enabled=bool(cfg.get("bot_test_enabled")),
+                miniapp_url=get_miniapp_url(db),
+            ),
         )
         return True
 
@@ -742,7 +747,11 @@ async def handle_customer_callback(db: Session, api: TelegramBotAPI, cb: dict[st
             await api.send_message(
                 chat_id,
                 "✅ عضویت شما تأیید شد! اکنون می‌توانید از منوی اصلی استفاده کنید.",
-                reply_markup=main_reply_keyboard(is_bot_admin(db, chat_id), test_enabled=bool(cfg.get("bot_test_enabled"))),
+                reply_markup=main_reply_keyboard(
+                    is_bot_admin(db, chat_id),
+                    test_enabled=bool(cfg.get("bot_test_enabled")),
+                    miniapp_url=get_miniapp_url(db),
+                ),
             )
         return True
 

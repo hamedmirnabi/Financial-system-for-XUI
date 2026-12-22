@@ -114,6 +114,18 @@ async def run_bot_forever() -> None:
                         logger.info("deleteWebhook on bot init: ok=%s", wh_res.get("ok"))
                     except Exception as exc:
                         logger.warning("deleteWebhook failed: %s", exc)
+                    try:
+                        from app.bot.state import get_miniapp_url
+
+                        menu_db = SessionLocal()
+                        try:
+                            ma_url = get_miniapp_url(menu_db)
+                        finally:
+                            menu_db.close()
+                        mb_res = await api.set_chat_menu_button(ma_url, text="🛍 فروشگاه")
+                        logger.info("setChatMenuButton (%s): ok=%s", ma_url, mb_res.get("ok"))
+                    except Exception as exc:
+                        logger.warning("setChatMenuButton failed: %s", exc)
 
             try:
                 updates = await api.get_updates(offset=offset, timeout=25)

@@ -74,6 +74,22 @@ class TelegramBotAPI:
             timeout=15.0,
         )
 
+    async def set_chat_menu_button(self, web_app_url: str, text: str = "🛍 فروشگاه") -> dict[str, Any]:
+        url = (web_app_url or "").strip()
+        if not url.startswith("https://"):
+            return {"ok": False, "description": "Mini App URL must use HTTPS"}
+        return await self._call(
+            "setChatMenuButton",
+            {
+                "menu_button": {
+                    "type": "web_app",
+                    "text": text,
+                    "web_app": {"url": url},
+                }
+            },
+            timeout=15.0,
+        )
+
     async def get_updates(self, offset: int = 0, timeout: int = 25) -> list[dict[str, Any]]:
         res = await self._call(
             "getUpdates",
