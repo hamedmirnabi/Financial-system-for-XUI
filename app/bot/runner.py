@@ -97,10 +97,23 @@ async def run_bot_forever() -> None:
 
             warned_no_token = False
             if api is None or token != active_token or proxy != active_proxy:
+                token_changed = token != active_token
                 active_token = token
                 active_proxy = proxy
+                if token_changed:
+                    offset = 0
                 api = TelegramBotAPI(bot_token=token, proxy_url=proxy)
-                logger.info("Telegram Bot API client initialized (proxy=%s).", "configured" if proxy else "direct")
+                logger.info(
+                    "Telegram Bot API client initialized (proxy=%s, token_changed=%s).",
+                    "configured" if proxy else "direct",
+                    token_changed,
+                )
+                if token_changed:
+                    try:
+                        wh_res = await api.delete_webhook(drop_pending_updates=False)
+                        logger.info("deleteWebhook on bot init: ok=%s", wh_res.get("ok"))
+                    except Exception as exc:
+                        logger.warning("deleteWebhook failed: %s", exc)
 
             try:
                 updates = await api.get_updates(offset=offset, timeout=25)

@@ -67,6 +67,13 @@ class TelegramBotAPI:
                 logger.warning("Telegram %s transport error (proxy=%s): %s", method, bool(pxy), exc)
         return {"ok": False, "description": last_err}
 
+    async def delete_webhook(self, drop_pending_updates: bool = False) -> dict[str, Any]:
+        return await self._call(
+            "deleteWebhook",
+            {"drop_pending_updates": drop_pending_updates},
+            timeout=15.0,
+        )
+
     async def get_updates(self, offset: int = 0, timeout: int = 25) -> list[dict[str, Any]]:
         res = await self._call(
             "getUpdates",
@@ -75,6 +82,8 @@ class TelegramBotAPI:
         )
         if res.get("ok") and isinstance(res.get("result"), list):
             return res["result"]
+        if not res.get("ok"):
+            logger.warning("Telegram getUpdates failed: %s", res.get("description") or res)
         return []
 
     async def send_message(
