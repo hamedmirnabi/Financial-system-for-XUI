@@ -25,6 +25,7 @@ services:
     image: ${APP_IMAGE:-xui-billing-xui-billing:latest}
     container_name: xui-bot
     restart: unless-stopped
+    stop_grace_period: 3s
     depends_on:
       - xui-billing
     command: ["python", "-m", "app.bot.runner"]

@@ -60,52 +60,75 @@ async def run_bot_forever() -> None:
     api: TelegramBotAPI | None = None
     warned_no_token = False
 
+    loop = asyncio.get_running_loop()
+    current_task = asyncio.current_task()
+
+    def _handle_stop(sig_name: str) -> None:
+        logger.info("Received %s — shutting down WarpDrive Telegram Bot cleanly...", sig_name)
+        if current_task and not current_task.done():
+            current_task.cancel()
+
+    import signal
+
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        try:
+            loop.add_signal_handler(sig, _handle_stop, sig.name)
+        except NotImplementedError:
+            pass
+
     logger.info("WarpDrive Telegram Bot service started.")
 
-    while True:
-        db = SessionLocal()
-        try:
-            cfg = get_notification_config(db)
-            token = (cfg.get("tg_bot_token") or "").strip()
-            proxy = (cfg.get("tg_proxy_url") or "").strip()
-        finally:
-            db.close()
-
-        if not token:
-            if not warned_no_token:
-                logger.warning("TG_BOT_TOKEN is not configured yet. Waiting for settings in Web Panel or .env...")
-                warned_no_token = True
-            await asyncio.sleep(5)
-            continue
-
-        warned_no_token = False
-        if api is None or token != active_token or proxy != active_proxy:
-            active_token = token
-            active_proxy = proxy
-            api = TelegramBotAPI(bot_token=token, proxy_url=proxy)
-            logger.info("Telegram Bot API client initialized (proxy=%s).", "configured" if proxy else "direct")
-
-        try:
-            updates = await api.get_updates(offset=offset, timeout=25)
-        except Exception as exc:
-            logger.warning("get_updates exception: %s", exc)
-            await asyncio.sleep(4)
-            continue
-
-        for upd in updates:
-            uid = int(upd.get("update_id") or 0)
-            if uid >= offset:
-                offset = uid + 1
+    try:
+        while True:
             db = SessionLocal()
             try:
-                await process_update(db, api, upd)
-            except Exception as exc:
-                logger.exception("Error processing Telegram update %s: %s", uid, exc)
+                cfg = get_notification_config(db)
+                token = (cfg.get("tg_bot_token") or "").strip()
+                proxy = (cfg.get("tg_proxy_url") or "").strip()
             finally:
                 db.close()
 
-        if not updates:
-            await asyncio.sleep(0.5)
+            if not token:
+                if not warned_no_token:
+                    logger.warning("TG_BOT_TOKEN is not configured yet. Waiting for settings in Web Panel or .env...")
+                    warned_no_token = True
+                await asyncio.sleep(5)
+                continue
+
+            warned_no_token = False
+            if api is None or token != active_token or proxy != active_proxy:
+                active_token = token
+                active_proxy = proxy
+                api = TelegramBotAPI(bot_token=token, proxy_url=proxy)
+                logger.info("Telegram Bot API client initialized (proxy=%s).", "configured" if proxy else "direct")
+
+            try:
+                updates = await api.get_updates(offset=offset, timeout=25)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                logger.warning("get_updates exception: %s", exc)
+                await asyncio.sleep(4)
+                continue
+
+            for upd in updates:
+                uid = int(upd.get("update_id") or 0)
+                if uid >= offset:
+                    offset = uid + 1
+                db = SessionLocal()
+                try:
+                    await process_update(db, api, upd)
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:
+                    logger.exception("Error processing Telegram update %s: %s", uid, exc)
+                finally:
+                    db.close()
+
+            if not updates:
+                await asyncio.sleep(0.5)
+    except asyncio.CancelledError:
+        logger.info("WarpDrive Telegram Bot stopped cleanly.")
 
 
 if __name__ == "__main__":

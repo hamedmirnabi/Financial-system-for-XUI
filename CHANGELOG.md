@@ -4,6 +4,12 @@
 
 ---
 
+## [v5.3.1] — رفع کندی ری‌استارت کانتینر `xui-bot` (خاموشی آنی با SIGTERM)
+- **افزودن هندلر سیگنال `SIGTERM`/`SIGINT` در `app/bot/runner.py` و `stop_grace_period: 3s` در `docker-compose.yml`:**
+  - لغو فوری درخواست بازِ Long-Polling (`getUpdates`) هنگام `docker compose restart xui-bot` تا به‌جای معطلی ۱۰ ثانیه‌ای Docker، کانتینر ربات در کمتر از ۱ ثانیه ری‌استارت شود.
+
+---
+
 ## [v5.3] — دسته‌بندی ۶گانه پلن‌ها، فیلتر گروه و دسته‌بندی در پنل وب و منوی دسته‌بندی‌شده فروشگاه ربات
 - **افزودن دسته‌بندی رسمی پلن‌ها (`app/models.py`, `app/database.py`, `app/schemas.py`, `settings_router.py`, `monitoring_router.py`):**
   - افزودن ستون `category` به جدول `plans` با مایگریشن خودکار SQLite و تشخیص هوشمند برای پلن‌های قبلی در ۶ دسته: **نامحدود (`unlimited`)، یک ماهه (`1m`)، دو ماهه (`2m`)، سه ماهه (`3m`)، شش ماهه (`6m`) و یک ساله (`1y`)**.
