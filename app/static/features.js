@@ -1094,7 +1094,205 @@ function init3DKpiTilt() {
   });
 }
 
+// --- 10. Full-Site Drag & Drop Layout Customization Mode ---
+function initDragDropLayout() {
+  const STORAGE_KEY = "wd_custom_layout_v1";
+  const toggleBtn = document.getElementById("btn-toggle-layout-edit");
+  const resetBtn = document.getElementById("btn-reset-layout");
+  if (!toggleBtn) return;
+
+  let editMode = false;
+  let draggedEl = null;
+  let sourceContainer = null;
+
+  function loadSavedLayout() {
+    try {
+      const raw = localStorage.getItem(STORAGE_KEY);
+      const parsed = raw ? JSON.parse(raw) : {};
+      return parsed && typeof parsed === "object" ? parsed : {};
+    } catch {
+      return {};
+    }
+  }
+
+  function saveLayout(map) {
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(map));
+    } catch {
+      // ignore quota errors
+    }
+  }
+
+  function registerSortableContainers() {
+    const specs = [
+      { sel: ".sidebar-nav", itemSel: ":scope > .nav-item", prefix: "nav" },
+      { sel: ".kpi-grid", itemSel: ":scope > .kpi-card", prefix: "kpi" },
+      { sel: ".tab-panel", itemSel: ":scope > .card, :scope > .grid-2, :scope > .kpi-grid", prefix: "sec" },
+      { sel: ".grid-2", itemSel: ":scope > .card", prefix: "g2" },
+    ];
+
+    const containers = [];
+    let cIdx = 0;
+    specs.forEach(({ sel, itemSel, prefix }) => {
+      document.querySelectorAll(sel).forEach((container) => {
+        const items = [...container.querySelectorAll(itemSel)];
+        if (items.length < 2) return;
+        const cid =
+          container.dataset.dndContainer ||
+          container.id ||
+          `${prefix}_${container.closest(".tab-panel")?.id || "global"}_${cIdx++}`;
+        container.dataset.dndContainer = cid;
+        items.forEach((item, idx) => {
+          if (!item.dataset.dndItem) {
+            const key =
+              item.id ||
+              item.dataset.tab ||
+              item.dataset.drilldown ||
+              `${cid}_i${idx}`;
+            item.dataset.dndItem = key;
+          }
+        });
+        containers.push({ container, itemSel, cid });
+      });
+    });
+    return containers;
+  }
+
+  const containers = registerSortableContainers();
+
+  // Restore saved order immediately on load
+  function applySavedOrder() {
+    const saved = loadSavedLayout();
+    containers.forEach(({ container, itemSel, cid }) => {
+      const order = saved[cid];
+      if (!Array.isArray(order) || !order.length) return;
+      const byKey = new Map();
+      container.querySelectorAll(itemSel).forEach((el) => {
+        if (el.dataset.dndItem) byKey.set(el.dataset.dndItem, el);
+      });
+      order.forEach((key) => {
+        const el = byKey.get(key);
+        if (el) container.appendChild(el);
+      });
+    });
+  }
+
+  function persistContainerOrder(container, itemSel) {
+    const cid = container.dataset.dndContainer;
+    if (!cid) return;
+    const saved = loadSavedLayout();
+    saved[cid] = [...container.querySelectorAll(itemSel)]
+      .map((el) => el.dataset.dndItem)
+      .filter(Boolean);
+    saveLayout(saved);
+  }
+
+  function setEditMode(enabled) {
+    editMode = enabled;
+    document.body.classList.toggle("layout-edit-mode", enabled);
+    toggleBtn.classList.toggle("active", enabled);
+    toggleBtn.querySelector("span").textContent = enabled ? "پایان ویرایش چیدمان" : "چیدمان دلخواه";
+    if (resetBtn) resetBtn.classList.toggle("hidden", !enabled);
+
+    containers.forEach(({ container, itemSel }) => {
+      container.querySelectorAll(itemSel).forEach((item) => {
+        item.setAttribute("draggable", enabled ? "true" : "false");
+      });
+    });
+    if (enabled && typeof toast === "function") {
+      toast("حالت ویرایش چیدمان فعال شد: هر کارت، باکس یا آیتم منو را بکشید و جابجا کنید.");
+    }
+  }
+
+  // Bind drag events once per container
+  containers.forEach(({ container, itemSel }) => {
+    container.addEventListener("dragstart", (e) => {
+      if (!editMode) return;
+      const item = e.target.closest("[data-dnd-item]");
+      if (!item || item.parentElement !== container) return;
+      draggedEl = item;
+      sourceContainer = container;
+      item.classList.add("dnd-dragging");
+      e.dataTransfer.effectAllowed = "move";
+      try {
+        e.dataTransfer.setData("text/plain", item.dataset.dndItem || "");
+      } catch {
+        // ignore
+      }
+      e.stopPropagation();
+    });
+
+    container.addEventListener("dragover", (e) => {
+      if (!editMode || !draggedEl || sourceContainer !== container) return;
+      const target = e.target.closest("[data-dnd-item]");
+      if (!target || target === draggedEl || target.parentElement !== container) return;
+      e.preventDefault();
+      e.stopPropagation();
+      e.dataTransfer.dropEffect = "move";
+      container.querySelectorAll(".dnd-over").forEach((el) => el.classList.remove("dnd-over"));
+      target.classList.add("dnd-over");
+    });
+
+    container.addEventListener("dragleave", (e) => {
+      const target = e.target.closest("[data-dnd-item]");
+      if (target) target.classList.remove("dnd-over");
+    });
+
+    container.addEventListener("drop", (e) => {
+      if (!editMode || !draggedEl || sourceContainer !== container) return;
+      const target = e.target.closest("[data-dnd-item]");
+      if (!target || target === draggedEl || target.parentElement !== container) return;
+      e.preventDefault();
+      e.stopPropagation();
+      target.classList.remove("dnd-over");
+
+      const items = [...container.querySelectorAll(itemSel)];
+      const fromIdx = items.indexOf(draggedEl);
+      const toIdx = items.indexOf(target);
+      if (fromIdx < toIdx) {
+        target.after(draggedEl);
+      } else {
+        target.before(draggedEl);
+      }
+      persistContainerOrder(container, itemSel);
+    });
+
+    container.addEventListener("dragend", () => {
+      if (draggedEl) draggedEl.classList.remove("dnd-dragging");
+      document.querySelectorAll(".dnd-over").forEach((el) => el.classList.remove("dnd-over"));
+      draggedEl = null;
+      sourceContainer = null;
+    });
+  });
+
+  // Prevent accidental click actions on KPI drilldowns while in layout edit mode
+  document.addEventListener(
+    "click",
+    (e) => {
+      if (!editMode) return;
+      if (e.target.closest("#btn-toggle-layout-edit, #btn-reset-layout")) return;
+      const dnd = e.target.closest(".kpi-clickable");
+      if (dnd) {
+        e.preventDefault();
+        e.stopPropagation();
+      }
+    },
+    true
+  );
+
+  toggleBtn.addEventListener("click", () => setEditMode(!editMode));
+  resetBtn?.addEventListener("click", () => {
+    if (!confirm("چیدمان همه صفحات به حالت پیش‌فرض برگردد؟")) return;
+    localStorage.removeItem(STORAGE_KEY);
+    window.location.reload();
+  });
+
+  applySavedOrder();
+}
+
 initCustomDropdowns();
 init3DKpiTilt();
+initDragDropLayout();
+
 
 

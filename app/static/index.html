@@ -11,7 +11,7 @@
   <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.7/dist/chart.umd.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/qrcodejs@1.0.0/qrcode.min.js"></script>
   <script src="https://unpkg.com/lucide@0.468.0/dist/umd/lucide.min.js"></script>
-  <link rel="stylesheet" href="/static/styles.css?v=16" />
+  <link rel="stylesheet" href="/static/styles.css?v=17" />
 </head>
 <body>
   <!-- Login View -->
@@ -115,6 +115,14 @@
 
           <button id="btn-theme-toggle" type="button" class="icon-btn" title="تغییر تم روشن / تیره">
             <i id="theme-icon" data-lucide="moon"></i>
+          </button>
+
+          <!-- Drag & Drop Layout Editor Controls -->
+          <button id="btn-toggle-layout-edit" type="button" class="btn btn-secondary btn-sm" title="جابجایی المان‌های سایت با Drag & Drop">
+            <i data-lucide="grip"></i><span>چیدمان دلخواه</span>
+          </button>
+          <button id="btn-reset-layout" type="button" class="btn btn-danger btn-sm hidden" title="بازگشت به چیدمان پیش‌فرض">
+            <i data-lucide="rotate-ccw"></i><span>بازنشانی</span>
           </button>
 
           <!-- Clickable User Profile Dropdown -->
@@ -503,64 +511,62 @@
 
       <!-- TAB: Plans & Groups (Admin Only) -->
       <section id="tab-plans" class="tab-panel" data-admin-only="true">
-        <div class="grid-2">
-          <div class="card">
-            <div class="card-header">
-              <h3><i data-lucide="layers"></i><span>پلن‌های ثابت</span></h3>
-              <button id="btn-new-plan" class="btn btn-primary btn-sm"><i data-lucide="plus"></i><span>پلن جدید</span></button>
-            </div>
-            <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;padding:10px 14px;border-bottom:1px solid var(--border, #e2e8f0);">
-              <select id="plans-filter-group" style="min-width:160px;">
-                <option value="all">همه گروه‌ها</option>
-                <option value="global">عمومی (بدون گروه)</option>
-              </select>
-              <select id="plans-filter-category" style="min-width:160px;">
-                <option value="all">همه دسته‌بندی‌ها</option>
-                <option value="unlimited">♾️ نامحدود</option>
-                <option value="1m">📅 یک ماهه</option>
-                <option value="2m">📅 دو ماهه</option>
-                <option value="3m">📅 سه ماهه</option>
-                <option value="6m">📅 شش ماهه</option>
-                <option value="1y">📅 یک ساله</option>
-              </select>
-              <span id="plans-filter-count" class="muted" style="margin-right:auto;font-size:0.85rem;"></span>
-            </div>
-            <div class="table-wrap">
-              <table>
-                <thead>
-                  <tr>
-                    <th>نام پلن</th>
-                    <th>دسته‌بندی</th>
-                    <th>گروه</th>
-                    <th>مدت / حجم</th>
-                    <th>قیمت</th>
-                    <th>عملیات</th>
-                  </tr>
-                </thead>
-                <tbody id="plans-table-body"></tbody>
-              </table>
-            </div>
+        <div class="card">
+          <div class="card-header">
+            <h3><i data-lucide="layers"></i><span>پلن‌های ثابت</span></h3>
+            <button id="btn-new-plan" class="btn btn-primary btn-sm"><i data-lucide="plus"></i><span>پلن جدید</span></button>
           </div>
+          <div class="plans-filter-bar">
+            <select id="plans-filter-group">
+              <option value="all">همه گروه‌ها</option>
+              <option value="global">عمومی (بدون گروه)</option>
+            </select>
+            <select id="plans-filter-category">
+              <option value="all">همه دسته‌بندی‌ها</option>
+              <option value="unlimited">♾️ نامحدود</option>
+              <option value="1m">📅 یک ماهه</option>
+              <option value="2m">📅 دو ماهه</option>
+              <option value="3m">📅 سه ماهه</option>
+              <option value="6m">📅 شش ماهه</option>
+              <option value="1y">📅 یک ساله</option>
+            </select>
+            <span id="plans-filter-count" class="muted plans-filter-count"></span>
+          </div>
+          <div class="table-wrap">
+            <table class="plans-table">
+              <thead>
+                <tr>
+                  <th>نام پلن</th>
+                  <th>دسته‌بندی</th>
+                  <th>گروه</th>
+                  <th>مدت / حجم</th>
+                  <th>قیمت</th>
+                  <th>عملیات</th>
+                </tr>
+              </thead>
+              <tbody id="plans-table-body"></tbody>
+            </table>
+          </div>
+        </div>
 
-          <div class="card">
-            <div class="card-header">
-              <h3><i data-lucide="tags"></i><span>گروه‌ها و قوانین دسته‌بندی</span></h3>
-              <button id="btn-new-group" class="btn btn-primary btn-sm"><i data-lucide="plus"></i><span>گروه جدید</span></button>
-            </div>
-            <div class="table-wrap">
-              <table>
-                <thead>
-                  <tr>
-                    <th>نام گروه</th>
-                    <th>نوع / الگو</th>
-                    <th>معاف از درآمد</th>
-                    <th>اولویت</th>
-                    <th>عملیات</th>
-                  </tr>
-                </thead>
-                <tbody id="groups-table-body"></tbody>
-              </table>
-            </div>
+        <div class="card mt-16">
+          <div class="card-header">
+            <h3><i data-lucide="tags"></i><span>گروه‌ها و قوانین دسته‌بندی</span></h3>
+            <button id="btn-new-group" class="btn btn-primary btn-sm"><i data-lucide="plus"></i><span>گروه جدید</span></button>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>نام گروه</th>
+                  <th>نوع / الگو</th>
+                  <th>معاف از درآمد</th>
+                  <th>اولویت</th>
+                  <th>عملیات</th>
+                </tr>
+              </thead>
+              <tbody id="groups-table-body"></tbody>
+            </table>
           </div>
         </div>
       </section>
@@ -1100,6 +1106,6 @@
   </div>
 
   <script src="/static/app.js?v=16"></script>
-  <script src="/static/features.js?v=22"></script>
+  <script src="/static/features.js?v=23"></script>
 </body>
 </html>
