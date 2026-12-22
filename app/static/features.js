@@ -1280,14 +1280,174 @@ function initDragDropLayout() {
     true
   );
 
+  // --- Responsive-Safe Resize Controls & Corner Drag Handle ---
+  const SIZE_KEY = "wd_custom_sizes_v1";
+  const CARD_WIDTH_MODES = ["full", "two-thirds", "half", "third"];
+  const CARD_WIDTH_LABELS = {
+    full: "↔ تمام‌عرض",
+    "two-thirds": "↔ دو‌سوم",
+    half: "↔ نیم‌عرض",
+    third: "↔ یک‌سوم",
+  };
+
+  function loadSavedSizes() {
+    try {
+      const raw = localStorage.getItem(SIZE_KEY);
+      const parsed = raw ? JSON.parse(raw) : {};
+      return parsed && typeof parsed === "object" ? parsed : {};
+    } catch {
+      return {};
+    }
+  }
+
+  function saveSizes(map) {
+    try {
+      localStorage.setItem(SIZE_KEY, JSON.stringify(map));
+    } catch {
+      // ignore
+    }
+  }
+
+  function applyItemSize(el, cfg) {
+    if (!cfg) return;
+    if (el.classList.contains("kpi-card")) {
+      if (cfg.span === 2) el.setAttribute("data-wd-span", "2");
+      else el.removeAttribute("data-wd-span");
+    } else if (cfg.width && CARD_WIDTH_MODES.includes(cfg.width)) {
+      el.setAttribute("data-wd-width", cfg.width);
+    } else {
+      el.removeAttribute("data-wd-width");
+    }
+    if (cfg.minHeight && Number(cfg.minHeight) >= 90) {
+      el.style.minHeight = `${Math.round(Number(cfg.minHeight))}px`;
+      el.setAttribute("data-wd-custom-h", "1");
+    } else {
+      el.style.minHeight = "";
+      el.removeAttribute("data-wd-custom-h");
+    }
+  }
+
+  function notifyChartsResize() {
+    window.dispatchEvent(new Event("resize"));
+  }
+
+  function attachResizeControls() {
+    const savedSizes = loadSavedSizes();
+    document.querySelectorAll(".tab-panel > [data-dnd-item], .kpi-grid > .kpi-card[data-dnd-item]").forEach((el) => {
+      const key = el.dataset.dndItem;
+      if (!key || el.querySelector(":scope > .wd-resize-toolbar")) return;
+      const isKpi = el.classList.contains("kpi-card");
+
+      if (savedSizes[key]) applyItemSize(el, savedSizes[key]);
+
+      const toolbar = document.createElement("div");
+      toolbar.className = "wd-resize-toolbar";
+      const widthBtn = document.createElement("button");
+      widthBtn.type = "button";
+      widthBtn.className = "wd-resize-btn";
+
+      const updateBtnLabel = () => {
+        if (isKpi) {
+          const sp = el.getAttribute("data-wd-span") === "2" ? 2 : 1;
+          widthBtn.textContent = sp === 2 ? "↔ ۲ ستون" : "↔ ۱ ستون";
+        } else {
+          const cur = el.getAttribute("data-wd-width") || "full";
+          widthBtn.textContent = CARD_WIDTH_LABELS[cur] || "↔ تمام‌عرض";
+        }
+      };
+      updateBtnLabel();
+
+      widthBtn.addEventListener("click", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        const map = loadSavedSizes();
+        const cur = map[key] || {};
+        if (isKpi) {
+          cur.span = el.getAttribute("data-wd-span") === "2" ? 1 : 2;
+        } else {
+          const curW = el.getAttribute("data-wd-width") || "full";
+          const nextIdx = (CARD_WIDTH_MODES.indexOf(curW) + 1) % CARD_WIDTH_MODES.length;
+          cur.width = CARD_WIDTH_MODES[nextIdx];
+        }
+        map[key] = cur;
+        saveSizes(map);
+        applyItemSize(el, cur);
+        updateBtnLabel();
+        notifyChartsResize();
+      });
+      toolbar.appendChild(widthBtn);
+      el.appendChild(toolbar);
+
+      // Bottom-left corner drag-to-resize handle
+      const handle = document.createElement("div");
+      handle.className = "wd-resize-handle";
+      handle.title = "بکشید تا عرض یا ارتفاع تغییر کند";
+      handle.addEventListener("pointerdown", (e) => {
+        if (!editMode) return;
+        e.preventDefault();
+        e.stopPropagation();
+        el.setAttribute("draggable", "false");
+        el.classList.add("wd-resizing");
+
+        const startX = e.clientX;
+        const startY = e.clientY;
+        const startRect = el.getBoundingClientRect();
+        const parentRect = el.parentElement.getBoundingClientRect();
+        const minH = isKpi ? 96 : 140;
+
+        const onMove = (ev) => {
+          // RTL: dragging left increases width, dragging down increases height
+          const dx = startX - ev.clientX;
+          const dy = ev.clientY - startY;
+          const nextH = Math.max(minH, Math.min(780, Math.round(startRect.height + dy)));
+          el.style.minHeight = `${nextH}px`;
+          el.setAttribute("data-wd-custom-h", "1");
+
+          const ratio = (startRect.width + dx) / Math.max(parentRect.width, 320);
+          if (isKpi) {
+            if (ratio > 0.36) el.setAttribute("data-wd-span", "2");
+            else el.removeAttribute("data-wd-span");
+          } else {
+            if (ratio >= 0.82) el.setAttribute("data-wd-width", "full");
+            else if (ratio >= 0.58) el.setAttribute("data-wd-width", "two-thirds");
+            else if (ratio >= 0.40) el.setAttribute("data-wd-width", "half");
+            else el.setAttribute("data-wd-width", "third");
+          }
+          updateBtnLabel();
+        };
+
+        const onUp = () => {
+          window.removeEventListener("pointermove", onMove);
+          window.removeEventListener("pointerup", onUp);
+          el.classList.remove("wd-resizing");
+          if (editMode) el.setAttribute("draggable", "true");
+          const map = loadSavedSizes();
+          const cur = map[key] || {};
+          cur.minHeight = Math.round(el.getBoundingClientRect().height);
+          if (isKpi) cur.span = el.getAttribute("data-wd-span") === "2" ? 2 : 1;
+          else cur.width = el.getAttribute("data-wd-width") || "full";
+          map[key] = cur;
+          saveSizes(map);
+          notifyChartsResize();
+        };
+
+        window.addEventListener("pointermove", onMove);
+        window.addEventListener("pointerup", onUp);
+      });
+      el.appendChild(handle);
+    });
+  }
+
   toggleBtn.addEventListener("click", () => setEditMode(!editMode));
   resetBtn?.addEventListener("click", () => {
-    if (!confirm("چیدمان همه صفحات به حالت پیش‌فرض برگردد؟")) return;
+    if (!confirm("چیدمان و اندازه همه باکس‌ها به حالت پیش‌فرض برگردد؟")) return;
     localStorage.removeItem(STORAGE_KEY);
+    localStorage.removeItem(SIZE_KEY);
     window.location.reload();
   });
 
   applySavedOrder();
+  attachResizeControls();
 }
 
 initCustomDropdowns();
