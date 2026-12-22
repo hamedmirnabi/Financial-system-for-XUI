@@ -128,11 +128,10 @@ def main_reply_keyboard(
     test_enabled: bool = False,
     miniapp_url: str = "",
 ) -> dict[str, Any]:
-    rows: list[list[dict[str, Any]]] = []
-    if (miniapp_url or "").startswith("https://"):
-        rows.append([{"text": "🛍 باز کردن فروشگاه (مینی‌اپ)", "web_app": {"url": miniapp_url}}])
-    rows.append([{"text": "🛒 خرید سرویس جدید"}, {"text": "📦 سرویس‌های من"}])
-    rows.append([{"text": "🧾 سفارش‌های من"}, {"text": "📖 راهنمای اتصال"}])
+    rows: list[list[dict[str, Any]]] = [
+        [{"text": "🛒 خرید سرویس جدید"}, {"text": "📦 سرویس‌های من"}],
+        [{"text": "🧾 سفارش‌های من"}, {"text": "📖 راهنمای اتصال"}],
+    ]
     row3: list[dict[str, Any]] = [{"text": "💬 پشتیبانی"}]
     if test_enabled:
         row3.insert(0, {"text": "🧪 اکانت تست رایگان"})
@@ -140,6 +139,16 @@ def main_reply_keyboard(
     if is_admin:
         rows.append([{"text": "🛠 پنل مدیریت"}])
     return {"keyboard": rows, "resize_keyboard": True}
+
+
+def miniapp_inline_kb(miniapp_url: str) -> dict[str, Any] | None:
+    if not (miniapp_url or "").startswith("https://"):
+        return None
+    return {
+        "inline_keyboard": [
+            [{"text": "🛍 ورود به فروشگاه مینی‌اپ (خرید سریع)", "web_app": {"url": miniapp_url}}]
+        ]
+    }
 
 
 def inline_kb(rows: list[list[tuple[str, str]]]) -> dict[str, Any]:

@@ -1,7 +1,29 @@
 (() => {
   const tg = window.Telegram?.WebApp;
+
+  function resolveInitData() {
+    if (tg?.initData && tg.initData.trim()) {
+      try { sessionStorage.setItem("wd_tg_init_data", tg.initData.trim()); } catch {}
+      return tg.initData.trim();
+    }
+    try {
+      const hash = (window.location.hash || "").replace(/^#/, "");
+      const params = new URLSearchParams(hash);
+      const fromHash = params.get("tgWebAppData");
+      if (fromHash && fromHash.trim()) {
+        try { sessionStorage.setItem("wd_tg_init_data", fromHash.trim()); } catch {}
+        return fromHash.trim();
+      }
+    } catch {}
+    try {
+      const saved = sessionStorage.getItem("wd_tg_init_data");
+      if (saved && saved.trim()) return saved.trim();
+    } catch {}
+    return "";
+  }
+
   const state = {
-    initData: tg?.initData || "",
+    initData: resolveInitData(),
     data: null,
     selectedCategory: "all",
     checkout: {

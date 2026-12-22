@@ -509,9 +509,17 @@ async def handle_customer_message(db: Session, api: TelegramBotAPI, msg: dict[st
             reply_markup=main_reply_keyboard(
                 admin_flag,
                 test_enabled=bool(cfg.get("bot_test_enabled")),
-                miniapp_url=get_miniapp_url(db),
             ),
         )
+        from app.bot.state import miniapp_inline_kb
+
+        ma_kb = miniapp_inline_kb(get_miniapp_url(db))
+        if ma_kb:
+            await api.send_message(
+                chat_id,
+                "✨ برای تجربه سریع‌تر و زیباتر خرید، مشاهده حجم و دریافت QR کد، وارد <b>مینی‌اپ فروشگاه</b> شوید:",
+                reply_markup=ma_kb,
+            )
         return True
 
     if not cfg.get("bot_enabled", True) and not admin_flag:

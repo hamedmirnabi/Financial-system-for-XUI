@@ -4,6 +4,14 @@
 
 ---
 
+## [v6.0.1] — رفع خطای احراز هویت مینی‌اپ (دکمه شیشه‌ای امضادار + خواندن مستقیم `tgWebAppData` بدون وابستگی به `telegram.org`)
+- **تبدیل دکمه مینی‌اپ در `/start` به دکمه شیشه‌ای (`InlineKeyboard` در `state.py` و `customer_handlers.py`):**
+  - تلگرام به دلایل امنیتی در دکمه‌های کیبورد معمولی (`ReplyKeyboardMarkup`) داده امضاشده `initData` را ارسال نمی‌کند و فقط در **دکمه شیشه‌ای (`InlineKeyboard`)** و **Menu Button** آن را می‌فرستد؛ بنابراین دکمه مینی‌اپ در `/start` به دکمه شیشه‌ای تبدیل شد.
+- **خواندن مستقیم `tgWebAppData` از هش آدرس صفحه (`miniapp.js`):**
+  - استخراج مستقیم `tgWebAppData` از `window.location.hash` و ذخیره در `sessionStorage` تا حتی اگر دامنه `telegram.org` روی اینترنت ایران فیلتر یا کند باشد، مینی‌اپ بدون خطای احراز هویت باز شود.
+
+---
+
 ## [v6.0] — مینی‌اپ فروشگاه تلگرام WarpDrive (Telegram Mini App / WebApp)
 - **بک‌اند امن مینی‌اپ با احراز هویت `HMAC-SHA256` (`app/routers/miniapp_router.py`, `app/main.py`):**
   - راه‌اندازی صفحه مینی‌اپ روی مسیر `/miniapp` (مثلاً `https://acc.sadraguard.ir/miniapp`) بدون نیاز به سرور یا کانتینر اضافه.
