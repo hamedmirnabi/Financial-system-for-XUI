@@ -1276,7 +1276,7 @@ window.togglePay = async function (txId, status, reopenDrilldownBucket = "") {
     toast(status === "paid" ? "پرداخت تأیید شد و به درآمد اضافه گردید." : "به بدهکار تغییر یافت و از درآمد کسر شد.");
     await Promise.all([loadTransactions(), loadDashboard()]);
     if (reopenDrilldownBucket) {
-      await openKpiDrilldown(reopenDrilldownBucket);
+      await openDrilldownModal(reopenDrilldownBucket);
     }
   } catch (err) { toast(err.message, "error"); }
 };
