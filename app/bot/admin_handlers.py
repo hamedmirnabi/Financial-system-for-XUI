@@ -1402,11 +1402,11 @@ async def handle_admin_message(db: Session, api: TelegramBotAPI, message: dict[s
                 target_total_gb=float(gb),
                 amount=price,
                 currency=get_settings().default_currency,
-                payment_status="paid" if price > 0 else "free",
+                payment_status="unpaid" if price > 0 else "free",
                 review_status="confirmed",
                 note="ساخت کاربر از پنل مدیریت ربات تلگرام",
                 created_at=now_dt,
-                approved_at=now_dt,
+                approved_at=None if price > 0 else now_dt,
             )
             db.add(tx)
             db.commit()

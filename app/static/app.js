@@ -863,7 +863,7 @@ async function openCreateClientModal() {
       <div class="form-group">
         <label>وضعیت پرداخت</label>
         <select id="cc-payment">
-          <option value="unpaid">پرداخت‌نشده (بدهکار)</option>
+          <option value="unpaid" selected>پرداخت‌نشده (بدهکار)</option>
           <option value="paid">پرداخت‌شده</option>
           <option value="free">رایگان / تست</option>
         </select>
@@ -1018,8 +1018,8 @@ window.openRenewModal = function (clientUuid, inboundId, email, groupName, inbou
         <div class="form-group"><label>مبلغ (${state.currency})</label><input id="rn-price" type="number" min="0" value="180000" required /></div>
         <div class="form-group"><label>وضعیت پرداخت</label>
           <select id="rn-payment">
+            <option value="unpaid" selected>پرداخت‌نشده (بدهکار)</option>
             <option value="paid">پرداخت‌شده</option>
-            <option value="unpaid">پرداخت‌نشده (بدهکار)</option>
             <option value="free">رایگان / هدیه</option>
           </select>
         </div>
