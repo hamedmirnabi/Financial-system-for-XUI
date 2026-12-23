@@ -87,10 +87,18 @@ async def show_admin_menu(db: Session, api: TelegramBotAPI, chat_id: str, edit_m
 # ─────────────────────────── 1. Dashboard / Profit / Expenses ───────────────────────────
 
 async def _show_dashboard(db: Session, api: TelegramBotAPI, chat_id: str, edit_msg_id: int | None = None) -> None:
+    from app.services.jalali import (
+        current_jalali_month_bounds_utc,
+        jalali_month_label,
+        tehran_today_start_utc,
+        to_tehran,
+    )
+
     db.expire_all()
     now = datetime.now(timezone.utc)
-    today_start = now.replace(hour=0, minute=0, second=0, microsecond=0)
-    month_start = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+    today_start = tehran_today_start_utc(now)
+    month_start, _month_end, cur_jy, cur_jm = current_jalali_month_bounds_utc(now)
+    cur_month_lbl = jalali_month_label(cur_jy, cur_jm, with_year=True)
     currency = get_settings().default_currency
 
     today_rev = (
@@ -140,11 +148,11 @@ async def _show_dashboard(db: Session, api: TelegramBotAPI, chat_id: str, edit_m
         f"  • {e.title}: <b>{fmt_money(e.amount, e.currency)}</b>" for e in recent_exps
     ) or "  <i>هزینه‌ای ثبت نشده است.</i>"
 
-    tehran_time = (now + timedelta(hours=3, minutes=30)).strftime("%H:%M:%S")
+    tehran_time = to_tehran(now).strftime("%H:%M:%S")
     text = (
-        "📊 <b>داشبورد مالی و سود خالص (ماه جاری)</b>\n\n"
+        f"📊 <b>داشبورد مالی و سود خالص ({cur_month_lbl})</b>\n\n"
         f"💰 درآمد پرداخت‌شده امروز: <b>{fmt_money(today_rev, currency)}</b>\n"
-        f"📈 درآمد پرداخت‌شده این ماه: <b>{fmt_money(month_rev, currency)}</b>\n"
+        f"📈 درآمد پرداخت‌شده {cur_month_lbl}: <b>{fmt_money(month_rev, currency)}</b>\n"
         f"🧾 هزینه‌های این ماه: <b>{fmt_money(month_exp, currency)}</b>\n"
         f"🏆 سود خالص این ماه: <b>{fmt_money(net_profit, currency)}</b>\n"
         f"📦 هزینه هر GB فروخته‌شده: <b>{fmt_money(cost_per_gb, currency)}</b>\n"

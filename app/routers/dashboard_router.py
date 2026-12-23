@@ -11,27 +11,22 @@ from app.auth import get_current_admin, is_super_admin
 from app.config import get_settings
 from app.database import get_db
 from app.models import AdminUser, ClientSnapshot, GroupRule, Plan, Settlement, SyncLog, Transaction
+from app.services.jalali import (
+    current_jalali_month_bounds_utc,
+    ensure_utc as _ensure_utc,
+    iran_week_start_tehran,
+    jalali_month_label,
+    last_n_jalali_months,
+    prev_jalali_month_bounds_utc,
+    tehran_today_start_utc,
+    to_jalali_month_key,
+    to_jalali_short_day_label,
+    to_tehran,
+)
 from app.services.sync_engine import MS_PER_DAY, _aggregate_expiry_ms, match_plan, normalize_email
 from app.services.xui_client import BYTES_PER_GB
 
 router = APIRouter(prefix="/api/dashboard", tags=["dashboard"])
-
-
-def _start_of_month(dt: datetime) -> datetime:
-    return dt.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
-
-
-def _prev_month_bounds(now: datetime) -> tuple[datetime, datetime]:
-    cur_start = _start_of_month(now)
-    prev_end = cur_start
-    prev_start = (cur_start - timedelta(days=1)).replace(day=1, hour=0, minute=0, second=0, microsecond=0)
-    return prev_start, prev_end
-
-
-def _ensure_utc(dt: datetime) -> datetime:
-    if dt.tzinfo is None:
-        return dt.replace(tzinfo=timezone.utc)
-    return dt.astimezone(timezone.utc)
 
 
 @router.get("/summary")
@@ -42,9 +37,11 @@ def get_dashboard_summary(
 ) -> dict:
     settings = get_settings()
     now = datetime.now(timezone.utc)
-    today_start = now.replace(hour=0, minute=0, second=0, microsecond=0)
-    month_start = _start_of_month(now)
-    prev_month_start, prev_month_end = _prev_month_bounds(now)
+    today_start = tehran_today_start_utc(now)
+    month_start, _month_end, cur_jy, cur_jm = current_jalali_month_bounds_utc(now)
+    prev_month_start, prev_month_end, prev_jy, prev_jm = prev_jalali_month_bounds_utc(now)
+    cur_month_label = jalali_month_label(cur_jy, cur_jm, with_year=True)
+    prev_month_label = jalali_month_label(prev_jy, prev_jm, with_year=True)
 
     scoped_group = None if is_super_admin(user) else (user.allowed_group or "__NONE__")
 
@@ -72,35 +69,37 @@ def get_dashboard_summary(
     total_revenue = 0.0
     total_unpaid_tx = 0.0
 
-    # Last 6 months series (paid revenue only)
-    monthly_map: dict[str, float] = {}
+    # Last 6 Jalali months series (paid revenue only)
+    jalali_months = last_n_jalali_months(now, n=6)
+    monthly_map: dict[str, float] = {m["key"]: 0.0 for m in jalali_months}
+    monthly_labels: dict[str, str] = {m["key"]: m["label"] for m in jalali_months}
     monthly_count: dict[str, int] = defaultdict(int)
-    cursor = month_start
-    month_keys: list[str] = []
-    for _ in range(6):
-        key = cursor.strftime("%Y-%m")
-        monthly_map[key] = 0.0
-        month_keys.append(key)
-        cursor = (cursor - timedelta(days=1)).replace(day=1, hour=0, minute=0, second=0, microsecond=0)
-    month_keys.reverse()
+    month_keys: list[str] = [m["key"] for m in jalali_months]
 
-    # Last 14 days series (daily paid revenue)
+    # Last 14 Tehran days series (daily paid revenue)
+    t_today = to_tehran(now).replace(hour=0, minute=0, second=0, microsecond=0)
     daily_map: dict[str, float] = {}
+    daily_labels: dict[str, str] = {}
     daily_count: dict[str, int] = defaultdict(int)
     daily_keys: list[str] = []
     for offset in range(13, -1, -1):
-        d = (today_start - timedelta(days=offset)).strftime("%Y-%m-%d")
+        d_dt = t_today - timedelta(days=offset)
+        d = d_dt.strftime("%Y-%m-%d")
         daily_map[d] = 0.0
+        daily_labels[d] = to_jalali_short_day_label(d_dt)
         daily_keys.append(d)
 
-    # Last 8 weeks series (ISO week start Monday)
-    week_start_today = today_start - timedelta(days=today_start.weekday())
+    # Last 8 Iranian weeks series (starts on Saturday / شنبه)
+    week_start_today = iran_week_start_tehran(now)
     weekly_map: dict[str, float] = {}
+    weekly_labels: dict[str, str] = {}
     weekly_count: dict[str, int] = defaultdict(int)
     weekly_keys: list[str] = []
     for offset in range(7, -1, -1):
-        w = (week_start_today - timedelta(weeks=offset)).strftime("%Y-%m-%d")
+        w_dt = week_start_today - timedelta(weeks=offset)
+        w = w_dt.strftime("%Y-%m-%d")
         weekly_map[w] = 0.0
+        weekly_labels[w] = f"هفته {to_jalali_short_day_label(w_dt)}"
         weekly_keys.append(w)
 
     group_paid_revenue: dict[str, float] = defaultdict(float)
@@ -110,6 +109,7 @@ def get_dashboard_summary(
 
     for tx in confirmed_txs:
         tx_dt = _ensure_utc(tx.created_at)
+        tx_tehran = to_tehran(tx_dt)
         amt = float(tx.amount or 0.0)
         group_total_sales[tx.group_name] += amt
         group_tx_count[tx.group_name] += 1
@@ -124,17 +124,17 @@ def get_dashboard_summary(
             elif prev_month_start <= tx_dt < prev_month_end:
                 prev_month_revenue += amt
 
-            mkey = tx_dt.strftime("%Y-%m")
+            mkey = to_jalali_month_key(tx_dt)
             if mkey in monthly_map:
                 monthly_map[mkey] += amt
                 monthly_count[mkey] += 1
 
-            dkey = tx_dt.strftime("%Y-%m-%d")
+            dkey = tx_tehran.strftime("%Y-%m-%d")
             if dkey in daily_map:
                 daily_map[dkey] += amt
                 daily_count[dkey] += 1
 
-            tx_week_start = (tx_dt.replace(hour=0, minute=0, second=0, microsecond=0) - timedelta(days=tx_dt.weekday())).strftime("%Y-%m-%d")
+            tx_week_start = iran_week_start_tehran(tx_dt).strftime("%Y-%m-%d")
             if tx_week_start in weekly_map:
                 weekly_map[tx_week_start] += amt
                 weekly_count[tx_week_start] += 1
@@ -291,6 +291,8 @@ def get_dashboard_summary(
             "today_revenue": round(today_revenue, 2),
             "this_month_revenue": round(this_month_revenue, 2),
             "prev_month_revenue": round(prev_month_revenue, 2),
+            "current_month_label": cur_month_label,
+            "prev_month_label": prev_month_label,
             "month_growth_pct": growth_pct,
             "total_revenue": round(total_revenue, 2),
             "total_unpaid_transactions": round(total_unpaid_tx, 2),
@@ -308,13 +310,16 @@ def get_dashboard_summary(
             "unique_buyers": unique_buyers,
         },
         "daily_series": [
-            {"date": d, "revenue": round(daily_map[d], 2), "count": daily_count[d]} for d in daily_keys
+            {"date": d, "label": daily_labels[d], "revenue": round(daily_map[d], 2), "count": daily_count[d]}
+            for d in daily_keys
         ],
         "weekly_series": [
-            {"week": w, "revenue": round(weekly_map[w], 2), "count": weekly_count[w]} for w in weekly_keys
+            {"week": w, "label": weekly_labels[w], "revenue": round(weekly_map[w], 2), "count": weekly_count[w]}
+            for w in weekly_keys
         ],
         "monthly_series": [
-            {"month": m, "revenue": round(monthly_map[m], 2), "count": monthly_count[m]} for m in month_keys
+            {"month": m, "label": monthly_labels[m], "revenue": round(monthly_map[m], 2), "count": monthly_count[m]}
+            for m in month_keys
         ],
         "top_plans": top_plans,
         "groups_breakdown": groups_breakdown,
@@ -340,9 +345,9 @@ def get_dashboard_drilldown(
     """Return exact transaction rows backing each clickable Dashboard KPI box."""
     settings = get_settings()
     now = datetime.now(timezone.utc)
-    today_start = now.replace(hour=0, minute=0, second=0, microsecond=0)
-    month_start = _start_of_month(now)
-    prev_month_start, prev_month_end = _prev_month_bounds(now)
+    today_start = tehran_today_start_utc(now)
+    month_start, _month_end, _jy, _jm = current_jalali_month_bounds_utc(now)
+    prev_month_start, prev_month_end, _pjy, _pjm = prev_jalali_month_bounds_utc(now)
 
     q = db.query(Transaction)
     if not is_super_admin(user):

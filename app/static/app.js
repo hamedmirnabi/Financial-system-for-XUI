@@ -306,7 +306,18 @@ async function loadDashboard() {
   document.getElementById("kpi-today").textContent = fmtMoney(k.today_revenue);
   document.getElementById("kpi-month").textContent = fmtMoney(k.this_month_revenue);
   const gSign = k.month_growth_pct >= 0 ? "+" : "";
-  document.getElementById("kpi-growth").textContent = `${gSign}${fmtNum(k.month_growth_pct)}٪ نسبت به ماه قبل`;
+  const curMLbl = k.current_month_label ? ` (${k.current_month_label})` : "";
+  const prevMLbl = k.prev_month_label ? ` (${k.prev_month_label})` : "";
+  const curMonthTitleEl = document.querySelector('[data-drilldown="this_month"] .kpi-label-left');
+  if (curMonthTitleEl && k.current_month_label) {
+    curMonthTitleEl.innerHTML = `<i data-lucide="calendar-range" class="kpi-icon"></i>درآمد این ماه${curMLbl}`;
+  }
+  const prevMonthTitleEl = document.querySelector('[data-drilldown="prev_month"] .kpi-label-left');
+  if (prevMonthTitleEl && k.prev_month_label) {
+    prevMonthTitleEl.innerHTML = `<i data-lucide="history" class="kpi-icon"></i>درآمد ماه قبل${prevMLbl}`;
+  }
+  if (window.lucide) window.lucide.createIcons();
+  document.getElementById("kpi-growth").textContent = `${gSign}${fmtNum(k.month_growth_pct)}٪ نسبت به ${k.prev_month_label || "ماه قبل"}`;
   document.getElementById("kpi-prev-month").textContent = fmtMoney(k.prev_month_revenue);
   document.getElementById("kpi-balance").textContent = fmtMoney(k.total_unpaid_transactions);
   document.getElementById("kpi-unpaid-sub").textContent = `مانده تسویه: ${fmtMoney(k.total_outstanding_balance)}`;
@@ -396,19 +407,19 @@ function renderRevenueChart() {
   if (period === "daily") {
     chartType = "line";
     const series = data.daily_series || [];
-    labels = series.map((s) => fmtShortFaDate(s.date));
+    labels = series.map((s) => s.label || fmtShortFaDate(s.date));
     values = series.map((s) => s.revenue);
     counts = series.map((s) => s.count || 0);
   } else if (period === "weekly") {
     chartType = "bar";
     const series = data.weekly_series || [];
-    labels = series.map((s) => `هفته ${fmtShortFaDate(s.week)}`);
+    labels = series.map((s) => s.label || `هفته ${fmtShortFaDate(s.week)}`);
     values = series.map((s) => s.revenue);
     counts = series.map((s) => s.count || 0);
   } else {
     chartType = "bar";
     const series = data.monthly_series || [];
-    labels = series.map((s) => s.month);
+    labels = series.map((s) => s.label || s.month);
     values = series.map((s) => s.revenue);
     counts = series.map((s) => s.count || 0);
   }

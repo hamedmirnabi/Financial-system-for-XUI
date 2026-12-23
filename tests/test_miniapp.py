@@ -160,3 +160,33 @@ def test_miniapp_discount_order_and_test_account(miniapp_client, monkeypatch):
     # Second attempt rejected
     r_test2 = client.post("/api/miniapp/test-account", headers=headers)
     assert r_test2.status_code == 400
+
+
+def test_jalali_calendar_accuracy():
+    from datetime import datetime, timezone
+    from app.services.jalali import (
+        current_jalali_month_bounds_utc,
+        gregorian_to_jalali,
+        jalali_to_gregorian,
+        last_n_jalali_months,
+    )
+
+    # Nowruz 1405 = 2026-03-21; 1 Dey 1405 = 2026-12-22
+    assert gregorian_to_jalali(2026, 3, 21) == (1405, 1, 1)
+    assert jalali_to_gregorian(1405, 1, 1) == (2026, 3, 21)
+    assert gregorian_to_jalali(2026, 12, 22) == (1405, 10, 1)
+    assert jalali_to_gregorian(1405, 10, 1) == (2026, 12, 22)
+
+    # On 2026-12-23 12:00 UTC (2 Dey 1405 in Tehran), current month must be Dey 1405 (1405-10)
+    sample_now = datetime(2026, 12, 23, 12, 0, tzinfo=timezone.utc)
+    start_u, end_u, jy, jm = current_jalali_month_bounds_utc(sample_now)
+    assert (jy, jm) == (1405, 10)
+    assert start_u < sample_now < end_u
+
+    months = last_n_jalali_months(sample_now, n=6)
+    assert len(months) == 6
+    assert months[-1]["key"] == "1405-10"
+    assert "دی" in months[-1]["label"]
+    assert months[-2]["key"] == "1405-09"
+    assert "آذر" in months[-2]["label"]
+
