@@ -26,6 +26,7 @@ const TAB_TITLES = {
   finance: "هزینه‌ها، سود و تخفیف",
   plans: "پلن‌ها و گروه‌ها",
   users: "نمایندگان و کیف پول",
+  "server-monitor": "مانیتورینگ سرورها",
   monitoring: "مانیتورینگ و لاگ عملیات",
   settings: "سرورها، بکاپ و تنظیمات",
 };
@@ -48,6 +49,9 @@ function applyTheme(theme) {
   if (state.lastDashboard) {
     renderRevenueChart();
     renderGroupChart();
+  }
+  if (typeof window.rerenderServerMonitorCharts === "function") {
+    window.rerenderServerMonitorCharts();
   }
 }
 
@@ -1940,6 +1944,11 @@ document.querySelectorAll(".nav-item").forEach((btn) => {
     if (tab === "users") {
       await loadPanelUsers();
       await window.loadWalletsTable?.();
+    }
+    if (tab === "server-monitor") {
+      await window.loadServerMonitorTab?.();
+    } else {
+      window.pauseServerMonitorAutoRefresh?.();
     }
     if (tab === "monitoring") await window.loadMonitoringTab?.();
     if (tab === "settings") {

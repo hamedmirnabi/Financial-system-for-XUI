@@ -152,7 +152,10 @@ class BaseXUIClient:
         return []
 
     async def get_server_status(self) -> dict[str, Any]:
-        return {"cpu_percent": 0.0, "mem_percent": 0.0}
+        return {"online": False, "cpu_percent": 0.0, "mem_percent": 0.0}
+
+    async def get_online_clients_count(self) -> int:
+        return 0
 
     async def revoke_client_uuid(
         self,
@@ -785,18 +788,128 @@ class XUIClient(BaseXUIClient):
             pass
         return []
 
+    @staticmethod
+    def parse_server_status_obj(obj: dict[str, Any], *, latency_ms: float = 0.0) -> dict[str, Any]:
+        """Parse MHSanaei/3x-ui v2.x & v3.x `/panel/api/server/status` payload into normalized telemetry."""
+        cpu = float(obj.get("cpu") or 0.0)
+        cpu_cores = int(obj.get("cpuCores") or obj.get("cpuCount") or 1)
+        cpu_speed_mhz = float(obj.get("cpuSpeedMhz") or 0.0)
+
+        loads_raw = obj.get("loads") or []
+        load_1 = float(loads_raw[0]) if len(loads_raw) > 0 else 0.0
+        load_5 = float(loads_raw[1]) if len(loads_raw) > 1 else 0.0
+        load_15 = float(loads_raw[2]) if len(loads_raw) > 2 else 0.0
+
+        def _usage_triple(node: Any) -> tuple[float, int, int]:
+            d = node if isinstance(node, dict) else {}
+            cur = int(d.get("current") or 0)
+            tot = int(d.get("total") or 0)
+            pct = round((cur / tot) * 100.0, 1) if tot > 0 else 0.0
+            return pct, cur, tot
+
+        mem_pct, mem_used, mem_total = _usage_triple(obj.get("mem"))
+        swap_pct, swap_used, swap_total = _usage_triple(obj.get("swap"))
+        disk_pct, disk_used, disk_total = _usage_triple(obj.get("disk"))
+
+        net_io = obj.get("netIO") if isinstance(obj.get("netIO"), dict) else {}
+        net_traffic = obj.get("netTraffic") if isinstance(obj.get("netTraffic"), dict) else {}
+        xray = obj.get("xray") if isinstance(obj.get("xray"), dict) else {}
+        pub_ip = obj.get("publicIP") if isinstance(obj.get("publicIP"), dict) else {}
+        app_stats = obj.get("appStats") if isinstance(obj.get("appStats"), dict) else {}
+
+        return {
+            "online": True,
+            "cpu_percent": round(max(0.0, min(cpu, 100.0)), 1),
+            "cpu_cores": max(cpu_cores, 1),
+            "cpu_speed_mhz": round(cpu_speed_mhz, 1),
+            "load_1": round(load_1, 2),
+            "load_5": round(load_5, 2),
+            "load_15": round(load_15, 2),
+            "mem_percent": mem_pct,
+            "mem_used_bytes": mem_used,
+            "mem_total_bytes": mem_total,
+            "swap_percent": swap_pct,
+            "swap_used_bytes": swap_used,
+            "swap_total_bytes": swap_total,
+            "disk_percent": disk_pct,
+            "disk_used_bytes": disk_used,
+            "disk_total_bytes": disk_total,
+            "net_up_bps": max(int(net_io.get("up") or 0), 0),
+            "net_down_bps": max(int(net_io.get("down") or 0), 0),
+            "net_sent_bytes": max(int(net_traffic.get("sent") or 0), 0),
+            "net_recv_bytes": max(int(net_traffic.get("recv") or 0), 0),
+            "tcp_count": max(int(obj.get("tcpCount") or 0), 0),
+            "udp_count": max(int(obj.get("udpCount") or 0), 0),
+            "xray_state": str(xray.get("state") or "unknown").strip().lower(),
+            "xray_version": str(xray.get("version") or "").strip(),
+            "xray_error": str(xray.get("errorMsg") or "").strip(),
+            "uptime_seconds": max(int(obj.get("uptime") or 0), 0),
+            "app_threads": max(int(app_stats.get("threads") or 0), 0),
+            "app_mem_bytes": max(int(app_stats.get("mem") or 0), 0),
+            "public_ipv4": str(pub_ip.get("ipv4") or "").strip(),
+            "public_ipv6": str(pub_ip.get("ipv6") or "").strip(),
+            "api_latency_ms": round(latency_ms, 1),
+            "error_message": "",
+        }
+
     async def get_server_status(self) -> dict[str, Any]:
+        t0 = time.perf_counter()
         try:
             data = await self._request("GET", "/panel/api/server/status")
+            elapsed_ms = (time.perf_counter() - t0) * 1000.0
             obj = data.get("obj") or {}
-            cpu = float(obj.get("cpu") or 0.0)
-            mem_obj = obj.get("mem") or {}
-            mem_tot = float(mem_obj.get("total") or 0.0)
-            mem_cur = float(mem_obj.get("current") or 0.0)
-            mem_pct = round((mem_cur / mem_tot) * 100.0, 1) if mem_tot > 0 else 0.0
-            return {"cpu_percent": round(cpu, 1), "mem_percent": mem_pct}
-        except Exception:
-            return {"cpu_percent": 0.0, "mem_percent": 0.0}
+            if not isinstance(obj, dict):
+                obj = {}
+            return self.parse_server_status_obj(obj, latency_ms=elapsed_ms)
+        except Exception as exc:
+            elapsed_ms = (time.perf_counter() - t0) * 1000.0
+            return {
+                "online": False,
+                "cpu_percent": 0.0,
+                "cpu_cores": 1,
+                "cpu_speed_mhz": 0.0,
+                "load_1": 0.0,
+                "load_5": 0.0,
+                "load_15": 0.0,
+                "mem_percent": 0.0,
+                "mem_used_bytes": 0,
+                "mem_total_bytes": 0,
+                "swap_percent": 0.0,
+                "swap_used_bytes": 0,
+                "swap_total_bytes": 0,
+                "disk_percent": 0.0,
+                "disk_used_bytes": 0,
+                "disk_total_bytes": 0,
+                "net_up_bps": 0,
+                "net_down_bps": 0,
+                "net_sent_bytes": 0,
+                "net_recv_bytes": 0,
+                "tcp_count": 0,
+                "udp_count": 0,
+                "xray_state": "offline",
+                "xray_version": "",
+                "xray_error": "",
+                "uptime_seconds": 0,
+                "app_threads": 0,
+                "app_mem_bytes": 0,
+                "public_ipv4": "",
+                "public_ipv6": "",
+                "api_latency_ms": round(elapsed_ms, 1),
+                "error_message": str(exc)[:300],
+            }
+
+    async def get_online_clients_count(self) -> int:
+        for path in ("/panel/api/inbounds/onlines", "/panel/api/clients/onlines"):
+            try:
+                data = await self._request("POST", path)
+                obj = data.get("obj")
+                if isinstance(obj, list):
+                    return len(obj)
+                if isinstance(obj, dict):
+                    return len(obj.get("items") or obj.get("emails") or [])
+            except Exception:
+                continue
+        return 0
 
     async def revoke_client_uuid(
         self,
@@ -1057,7 +1170,54 @@ class MockXUIClient(BaseXUIClient):
         return []
 
     async def get_server_status(self) -> dict[str, Any]:
-        return {"cpu_percent": 18.4, "mem_percent": 41.2}
+        import math
+
+        t = time.time()
+        wave = (math.sin(t / 45.0) + 1.0) * 0.5  # smooth 0..1 wave
+        cpu = round(24.0 + wave * 28.5, 1)
+        mem_total = 8 * BYTES_PER_GB
+        mem_used = int(mem_total * (0.44 + wave * 0.14))
+        swap_total = 2 * BYTES_PER_GB
+        swap_used = int(swap_total * 0.12)
+        disk_total = 80 * BYTES_PER_GB
+        disk_used = int(disk_total * 0.37)
+        return {
+            "online": True,
+            "cpu_percent": cpu,
+            "cpu_cores": 4,
+            "cpu_speed_mhz": 2800.0,
+            "load_1": round(0.75 + wave * 1.15, 2),
+            "load_5": round(0.92 + wave * 0.72, 2),
+            "load_15": round(0.88 + wave * 0.41, 2),
+            "mem_percent": round((mem_used / mem_total) * 100.0, 1),
+            "mem_used_bytes": mem_used,
+            "mem_total_bytes": mem_total,
+            "swap_percent": 12.0,
+            "swap_used_bytes": swap_used,
+            "swap_total_bytes": swap_total,
+            "disk_percent": 37.0,
+            "disk_used_bytes": disk_used,
+            "disk_total_bytes": disk_total,
+            "net_up_bps": int((8.5 + wave * 14.2) * 1024 * 1024),
+            "net_down_bps": int((18.0 + wave * 26.5) * 1024 * 1024),
+            "net_sent_bytes": 1480 * BYTES_PER_GB,
+            "net_recv_bytes": 2340 * BYTES_PER_GB,
+            "tcp_count": int(420 + wave * 260),
+            "udp_count": int(145 + wave * 110),
+            "xray_state": "running",
+            "xray_version": "25.3.6",
+            "xray_error": "",
+            "uptime_seconds": 14 * 86400 + 6 * 3600 + 42 * 60,
+            "app_threads": 28,
+            "app_mem_bytes": 96 * 1024 * 1024,
+            "public_ipv4": "91.107.247.150",
+            "public_ipv6": "2a01:4f8:c012::1",
+            "api_latency_ms": round(38.0 + wave * 24.0, 1),
+            "error_message": "",
+        }
+
+    async def get_online_clients_count(self) -> int:
+        return len([c for c in self._clients if c.enable])
 
     async def revoke_client_uuid(
         self,

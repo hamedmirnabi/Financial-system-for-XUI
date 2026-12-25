@@ -11,7 +11,7 @@
   <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.7/dist/chart.umd.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/qrcodejs@1.0.0/qrcode.min.js"></script>
   <script src="https://unpkg.com/lucide@0.468.0/dist/umd/lucide.min.js"></script>
-  <link rel="stylesheet" href="/static/styles.css?v=18" />
+  <link rel="stylesheet" href="/static/styles.css?v=20" />
 </head>
 <body>
   <!-- Login View -->
@@ -81,6 +81,9 @@
         </button>
         <button class="nav-item" data-tab="users" data-admin-only="true">
           <span class="nav-item-label"><i data-lucide="wallet-cards"></i><span>نمایندگان و کیف پول</span></span>
+        </button>
+        <button class="nav-item" data-tab="server-monitor" data-admin-only="true">
+          <span class="nav-item-label"><i data-lucide="activity"></i><span>مانیتورینگ سرورها</span></span>
         </button>
         <button class="nav-item" data-tab="monitoring" data-admin-only="true">
           <span class="nav-item-label"><i data-lucide="shield-alert"></i><span>مانیتورینگ و لاگ عملیات</span></span>
@@ -765,6 +768,162 @@
         </div>
       </section>
 
+      <!-- TAB: Grafana-Grade Server Telemetry & API Gateway Monitor (Admin Only) -->
+      <section id="tab-server-monitor" class="tab-panel" data-admin-only="true">
+        <div class="sm-shell">
+          <!-- Grafana Command Toolbar -->
+          <div class="sm-toolbar">
+            <div class="sm-toolbar-left">
+              <div class="sm-live-pill" id="sm-live-pill">
+                <span class="sm-pulse-dot"></span>
+                <span>پایش زنده ناوگان</span>
+              </div>
+              <div class="sm-fleet-badges" id="sm-fleet-badges">
+                <span class="sm-mini-stat">در حال بارگذاری...</span>
+              </div>
+            </div>
+            <div class="sm-toolbar-right">
+              <div class="sm-range-group" id="sm-range-group" role="group" aria-label="بازه زمانی">
+                <button type="button" class="sm-range-btn" data-range="1h">۱ ساعت</button>
+                <button type="button" class="sm-range-btn" data-range="6h">۶ ساعت</button>
+                <button type="button" class="sm-range-btn active" data-range="24h">۲۴ ساعت</button>
+                <button type="button" class="sm-range-btn" data-range="3d">۳ روز</button>
+                <button type="button" class="sm-range-btn" data-range="7d">۷ روز</button>
+              </div>
+              <select id="sm-refresh-select" class="sm-refresh-select" title="بروزرسانی خودکار">
+                <option value="15000">خودکار: ۱۵ ثانیه</option>
+                <option value="30000" selected>خودکار: ۳۰ ثانیه</option>
+                <option value="60000">خودکار: ۶۰ ثانیه</option>
+                <option value="0">خودکار: خاموش</option>
+              </select>
+              <button type="button" id="sm-btn-collect" class="btn btn-primary btn-sm sm-collect-btn">
+                <i data-lucide="zap"></i><span>اسکن لحظه‌ای</span>
+              </button>
+            </div>
+          </div>
+
+          <!-- 3D Multi-Node Server Fleet Strip -->
+          <div id="sm-fleet-strip" class="sm-fleet-strip"></div>
+
+          <!-- 3D Perspective Animated SVG Gauge Deck -->
+          <div class="sm-gauge-deck" id="sm-gauge-deck">
+            <div class="sm-gauge-card sm-tilt-card" data-gauge="cpu">
+              <div class="sm-gauge-head">
+                <span class="sm-gauge-title"><i data-lucide="cpu"></i> پردازنده (CPU)</span>
+                <span class="sm-gauge-tag" id="sm-g-cpu-cores">— هسته</span>
+              </div>
+              <div class="sm-gauge-dial" id="sm-gauge-cpu"></div>
+              <div class="sm-gauge-foot" id="sm-g-cpu-foot">Load: — / — / —</div>
+            </div>
+
+            <div class="sm-gauge-card sm-tilt-card" data-gauge="ram">
+              <div class="sm-gauge-head">
+                <span class="sm-gauge-title"><i data-lucide="memory-stick"></i> حافظه رم (RAM)</span>
+                <span class="sm-gauge-tag" id="sm-g-ram-cap">— GB</span>
+              </div>
+              <div class="sm-gauge-dial" id="sm-gauge-ram"></div>
+              <div class="sm-gauge-foot" id="sm-g-ram-foot">Swap: —</div>
+            </div>
+
+            <div class="sm-gauge-card sm-tilt-card" data-gauge="disk">
+              <div class="sm-gauge-head">
+                <span class="sm-gauge-title"><i data-lucide="hard-drive"></i> فضای دیسک (Disk)</span>
+                <span class="sm-gauge-tag" id="sm-g-disk-cap">— GB</span>
+              </div>
+              <div class="sm-gauge-dial" id="sm-gauge-disk"></div>
+              <div class="sm-gauge-foot" id="sm-g-disk-foot">آزاد: —</div>
+            </div>
+
+            <div class="sm-gauge-card sm-tilt-card" data-gauge="health">
+              <div class="sm-gauge-head">
+                <span class="sm-gauge-title"><i data-lucide="heart-pulse"></i> سلامت کلی سرور</span>
+                <span class="sm-gauge-tag" id="sm-g-health-ping">— ms</span>
+              </div>
+              <div class="sm-gauge-dial" id="sm-gauge-health"></div>
+              <div class="sm-gauge-foot" id="sm-g-health-foot">Xray: — | Uptime: —</div>
+            </div>
+          </div>
+
+          <!-- Diagnostics & Live Host Telemetry Strip -->
+          <div class="sm-diag-row">
+            <div class="sm-panel sm-diag-panel">
+              <div class="sm-panel-head">
+                <div class="sm-panel-title"><i data-lucide="stethoscope"></i><span>عیب‌یابی هوشمند و هشدارهای سرور</span></div>
+                <span class="sm-panel-badge" id="sm-diag-status-badge">—</span>
+              </div>
+              <div id="sm-diag-list" class="sm-diag-list"></div>
+            </div>
+
+            <div class="sm-panel sm-specs-panel">
+              <div class="sm-panel-head">
+                <div class="sm-panel-title"><i data-lucide="server"></i><span>مشخصات زنده سرور و شبکه</span></div>
+                <span class="sm-panel-badge" id="sm-uptime-ratio-badge">دسترس‌پذیری: —</span>
+              </div>
+              <div id="sm-specs-grid" class="sm-specs-grid"></div>
+            </div>
+          </div>
+
+          <!-- Grafana-Style Time-Series Charts Grid (7 Days History) -->
+          <div class="sm-charts-grid">
+            <!-- Chart 1: CPU & Load Average -->
+            <div class="sm-panel sm-chart-panel">
+              <div class="sm-panel-head">
+                <div class="sm-panel-title"><i data-lucide="gauge"></i><span>پردازنده (CPU %) و Load Average (1m / 5m / 15m)</span></div>
+                <span class="sm-panel-sub" id="sm-meta-cpu">—</span>
+              </div>
+              <div class="sm-chart-box"><canvas id="sm-chart-cpu"></canvas></div>
+              <div class="sm-stat-strip" id="sm-stats-cpu"></div>
+            </div>
+
+            <!-- Chart 2: RAM & Swap -->
+            <div class="sm-panel sm-chart-panel">
+              <div class="sm-panel-head">
+                <div class="sm-panel-title"><i data-lucide="layers"></i><span>مصرف حافظه رم (RAM) و Swap (%)</span></div>
+                <span class="sm-panel-sub" id="sm-meta-ram">—</span>
+              </div>
+              <div class="sm-chart-box"><canvas id="sm-chart-ram"></canvas></div>
+              <div class="sm-stat-strip" id="sm-stats-ram"></div>
+            </div>
+
+            <!-- Chart 3: Network Download / Upload Bandwidth -->
+            <div class="sm-panel sm-chart-panel">
+              <div class="sm-panel-head">
+                <div class="sm-panel-title"><i data-lucide="arrow-down-up"></i><span>ترافیک شبکه — سرعت دانلود و آپلود (MB/s)</span></div>
+                <span class="sm-panel-sub" id="sm-meta-traffic">—</span>
+              </div>
+              <div class="sm-chart-box"><canvas id="sm-chart-traffic"></canvas></div>
+              <div class="sm-stat-strip" id="sm-stats-traffic"></div>
+            </div>
+
+            <!-- Chart 4: TCP & UDP Active Connections -->
+            <div class="sm-panel sm-chart-panel">
+              <div class="sm-panel-head">
+                <div class="sm-panel-title"><i data-lucide="network"></i><span>کانکشن‌های همزمان TCP / UDP و کاربران آنلاین</span></div>
+                <span class="sm-panel-sub" id="sm-meta-conns">—</span>
+              </div>
+              <div class="sm-chart-box"><canvas id="sm-chart-conns"></canvas></div>
+              <div class="sm-stat-strip" id="sm-stats-conns"></div>
+            </div>
+          </div>
+
+          <!-- Full-Width Flagship Panel: API Gateway Requests & Latency -->
+          <div class="sm-panel sm-chart-panel sm-gateway-panel">
+            <div class="sm-panel-head">
+              <div class="sm-panel-title"><i data-lucide="webhook"></i><span>مانیتورینگ API گیتوی — درخواست‌ها (2xx / 4xx / 5xx)، تأخیر و پینگ سرور</span></div>
+              <div class="sm-gw-pills" id="sm-gw-pills"></div>
+            </div>
+            <div class="sm-chart-box sm-chart-box-tall"><canvas id="sm-chart-gateway"></canvas></div>
+            <div class="sm-gw-bottom">
+              <div class="sm-stat-strip" id="sm-stats-gateway"></div>
+              <div class="sm-gw-routes-wrap">
+                <div class="sm-gw-routes-title">پرمصرف‌ترین مسیرهای API گیتوی در این بازه:</div>
+                <div id="sm-gw-top-paths" class="sm-gw-top-paths"></div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
       <!-- TAB: Settings, Multi-Node & Backups (Admin Only) -->
       <section id="tab-settings" class="tab-panel" data-admin-only="true">
         <!-- Multi-Node 3x-ui Servers -->
@@ -1173,7 +1332,8 @@
     </div>
   </div>
 
-  <script src="/static/app.js?v=19"></script>
+  <script src="/static/app.js?v=20"></script>
   <script src="/static/features.js?v=25"></script>
+  <script src="/static/server_monitor.js?v=2"></script>
 </body>
 </html>

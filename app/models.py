@@ -406,3 +406,76 @@ class BotOrder(Base):
     transaction_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False, index=True)
     decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class NodeMetricSample(Base):
+    __tablename__ = "node_metric_samples"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    node_id: Mapped[int] = mapped_column(Integer, nullable=False, index=True)
+    recorded_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False, index=True)
+    is_online: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+
+    # CPU & Load Average
+    cpu_percent: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
+    cpu_cores: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+    cpu_speed_mhz: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
+    load_1: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
+    load_5: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
+    load_15: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
+
+    # Memory, Swap & Disk
+    mem_percent: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
+    mem_used_bytes: Mapped[int] = mapped_column(BigInteger, default=0, nullable=False)
+    mem_total_bytes: Mapped[int] = mapped_column(BigInteger, default=0, nullable=False)
+    swap_percent: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
+    swap_used_bytes: Mapped[int] = mapped_column(BigInteger, default=0, nullable=False)
+    swap_total_bytes: Mapped[int] = mapped_column(BigInteger, default=0, nullable=False)
+    disk_percent: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
+    disk_used_bytes: Mapped[int] = mapped_column(BigInteger, default=0, nullable=False)
+    disk_total_bytes: Mapped[int] = mapped_column(BigInteger, default=0, nullable=False)
+
+    # Network Speed (bytes/sec) & Cumulative Traffic (bytes)
+    net_up_bps: Mapped[int] = mapped_column(BigInteger, default=0, nullable=False)
+    net_down_bps: Mapped[int] = mapped_column(BigInteger, default=0, nullable=False)
+    net_sent_bytes: Mapped[int] = mapped_column(BigInteger, default=0, nullable=False)
+    net_recv_bytes: Mapped[int] = mapped_column(BigInteger, default=0, nullable=False)
+
+    # Connections & Active Users
+    tcp_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    udp_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    online_clients: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+
+    # Xray & Host Metadata
+    xray_state: Mapped[str] = mapped_column(String(24), default="unknown", nullable=False)
+    xray_version: Mapped[str] = mapped_column(String(32), default="", nullable=False)
+    xray_error: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    uptime_seconds: Mapped[int] = mapped_column(BigInteger, default=0, nullable=False)
+    app_threads: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    app_mem_bytes: Mapped[int] = mapped_column(BigInteger, default=0, nullable=False)
+    public_ipv4: Mapped[str] = mapped_column(String(64), default="", nullable=False)
+    public_ipv6: Mapped[str] = mapped_column(String(128), default="", nullable=False)
+
+    # 3x-ui Node API Telemetry
+    api_latency_ms: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
+    error_message: Mapped[str] = mapped_column(Text, default="", nullable=False)
+
+
+class ApiGatewayMetric(Base):
+    __tablename__ = "api_gateway_metrics"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    bucket_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), unique=True, nullable=False, index=True)
+    total_requests: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    status_2xx: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    status_3xx: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    status_4xx: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    status_5xx: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    avg_latency_ms: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
+    max_latency_ms: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
+    p95_latency_ms: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
+    panel_requests: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    miniapp_requests: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    portal_requests: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    other_requests: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    top_paths_json: Mapped[str] = mapped_column(Text, default="{}", nullable=False)
