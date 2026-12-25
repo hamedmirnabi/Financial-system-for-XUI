@@ -322,29 +322,49 @@ async def trigger_alerts_now(
     return {"ok": True, "counts": counts}
 
 
-# --- 5. Dedicated Telegram Bot Storefront Plans ---
+# --- 5. Dedicated Telegram Bot Storefront Plans (Social / AI / BotSales) ---
 @router.get("/api/bot/plans")
 def list_bot_store_plans(
+    service_mode: str = "",
+    location_id: int | None = None,
     _admin: AdminUser = Depends(require_super_admin),
     db: Session = Depends(get_db),
 ) -> dict:
-    from app.bot.state import ensure_bot_plans_group
-    from app.models import Plan, infer_plan_category
-
-    grp = ensure_bot_plans_group(db)
-    plans = (
-        db.query(Plan)
-        .filter(Plan.group_id == grp.id)
-        .order_by(Plan.is_active.desc(), Plan.price.asc(), Plan.id.asc())
-        .all()
+    from app.models import BotSalesLocation, Plan, infer_plan_category
+    from app.services.sales_routing import (
+        ensure_bot_mode_groups,
+        location_display_name,
+        mode_display_label,
     )
+
+    mode_groups = ensure_bot_mode_groups(db)
+    gid_to_mode = {g.id: mk for mk, g in mode_groups.items()}
+    gid_to_name = {g.id: g.name for g in mode_groups.values()}
+    loc_map = {
+        loc.id: location_display_name(loc)
+        for loc in db.query(BotSalesLocation).all()
+    }
+
+    q = db.query(Plan).filter(Plan.group_id.in_(list(gid_to_mode.keys())))
+    if service_mode and service_mode.strip().lower() in mode_groups:
+        q = q.filter(Plan.group_id == mode_groups[service_mode.strip().lower()].id)
+    if location_id is not None and location_id > 0:
+        q = q.filter(Plan.location_id == location_id)
+    plans = q.order_by(Plan.group_id.asc(), Plan.is_active.desc(), Plan.price.asc(), Plan.id.asc()).all()
+
     return {
-        "group_id": grp.id,
-        "group_name": grp.name,
+        "group_id": mode_groups["both"].id,
+        "group_name": f"{mode_groups['social'].name} / {mode_groups['ai'].name} / {mode_groups['both'].name}",
+        "mode_groups": {mk: {"id": g.id, "name": g.name, "label": mode_display_label(mk)} for mk, g in mode_groups.items()},
         "plans": [
             {
                 "id": p.id,
                 "name": p.name,
+                "service_mode": gid_to_mode.get(p.group_id, "both"),
+                "service_mode_label": mode_display_label(gid_to_mode.get(p.group_id, "both")),
+                "group_name": gid_to_name.get(p.group_id, ""),
+                "location_id": p.location_id,
+                "location_name": loc_map.get(p.location_id, "همه کشورها") if p.location_id else "همه کشورها",
                 "category": infer_plan_category(p.duration_days, p.traffic_gb, p.category),
                 "duration_days": p.duration_days,
                 "traffic_gb": p.traffic_gb,
@@ -363,9 +383,9 @@ async def create_bot_store_plan(
     admin: AdminUser = Depends(require_super_admin),
     db: Session = Depends(get_db),
 ) -> dict:
-    from app.bot.state import ensure_bot_plans_group
     from app.config import get_settings
     from app.models import Plan, infer_plan_category
+    from app.services.sales_routing import get_group_for_mode, mode_display_label
 
     body = await request.json()
     name = str(body.get("name") or "").strip()
@@ -378,7 +398,13 @@ async def create_bot_store_plan(
     except (TypeError, ValueError) as exc:
         raise HTTPException(status_code=400, detail="مدت، حجم و قیمت باید عددی باشند.") from exc
 
-    grp = ensure_bot_plans_group(db)
+    srv_mode = str(body.get("service_mode") or "both").strip().lower()
+    if srv_mode not in ("social", "ai", "both"):
+        srv_mode = "both"
+    raw_loc = body.get("location_id")
+    loc_id = int(raw_loc) if raw_loc not in (None, "", 0, "0") else None
+
+    grp = get_group_for_mode(db, srv_mode)
     cat = infer_plan_category(max(days, 0), max(gb, 0.0), str(body.get("category") or ""))
     plan = Plan(
         name=name,
@@ -388,6 +414,7 @@ async def create_bot_store_plan(
         price=max(price, 0.0),
         currency=str(body.get("currency") or get_settings().default_currency).strip() or "تومان",
         group_id=grp.id,
+        location_id=loc_id,
         reset_traffic_on_renew=True,
         is_active=bool(body.get("is_active", True)),
     )
@@ -399,7 +426,7 @@ async def create_bot_store_plan(
         action="bot_plan_create",
         target_type="plan",
         target_id=plan.id,
-        summary=f"ایجاد پلن فروشگاه ربات «{plan.name}» ({plan.duration_days} روز / {plan.traffic_gb:g} GB)",
+        summary=f"ایجاد پلن فروشگاه «{plan.name}» ({mode_display_label(srv_mode)} • {plan.duration_days} روز / {plan.traffic_gb:g} GB)",
         request=request,
     )
     db.commit()
@@ -409,6 +436,9 @@ async def create_bot_store_plan(
         "plan": {
             "id": plan.id,
             "name": plan.name,
+            "service_mode": srv_mode,
+            "group_name": grp.name,
+            "location_id": plan.location_id,
             "category": plan.category,
             "duration_days": plan.duration_days,
             "traffic_gb": plan.traffic_gb,
@@ -425,11 +455,11 @@ def toggle_bot_store_plan(
     _admin: AdminUser = Depends(require_super_admin),
     db: Session = Depends(get_db),
 ) -> dict:
-    from app.bot.state import ensure_bot_plans_group
     from app.models import Plan
+    from app.services.sales_routing import get_all_bot_group_ids
 
-    grp = ensure_bot_plans_group(db)
-    plan = db.query(Plan).filter(Plan.id == plan_id, Plan.group_id == grp.id).first()
+    gids = list(get_all_bot_group_ids(db).values())
+    plan = db.query(Plan).filter(Plan.id == plan_id, Plan.group_id.in_(gids)).first()
     if not plan:
         raise HTTPException(status_code=404, detail="پلن ربات یافت نشد.")
     plan.is_active = not plan.is_active
@@ -443,14 +473,210 @@ def delete_bot_store_plan(
     _admin: AdminUser = Depends(require_super_admin),
     db: Session = Depends(get_db),
 ) -> dict:
-    from app.bot.state import ensure_bot_plans_group
     from app.models import Plan
+    from app.services.sales_routing import get_all_bot_group_ids
 
-    grp = ensure_bot_plans_group(db)
-    plan = db.query(Plan).filter(Plan.id == plan_id, Plan.group_id == grp.id).first()
+    gids = list(get_all_bot_group_ids(db).values())
+    plan = db.query(Plan).filter(Plan.id == plan_id, Plan.group_id.in_(gids)).first()
     if not plan:
         raise HTTPException(status_code=404, detail="پلن ربات یافت نشد.")
     db.delete(plan)
     db.commit()
     return {"ok": True}
+
+
+# --- 6. Storefront Countries & Sample-User Inbound Routing ---
+@router.get("/api/bot/locations")
+def list_bot_locations(
+    _admin: AdminUser = Depends(require_super_admin),
+    db: Session = Depends(get_db),
+) -> dict:
+    from app.models import BotSalesLocation, ClientSnapshot
+    from app.services.sales_routing import serialize_location
+
+    locs = (
+        db.query(BotSalesLocation)
+        .order_by(BotSalesLocation.sort_order.asc(), BotSalesLocation.id.asc())
+        .all()
+    )
+    sample_emails = sorted(
+        {
+            r[0]
+            for r in db.query(ClientSnapshot.email).distinct().limit(300).all()
+            if r[0]
+        }
+    )
+    return {
+        "locations": [serialize_location(loc) for loc in locs],
+        "sample_email_suggestions": sample_emails,
+    }
+
+
+@router.post("/api/bot/locations/inspect-sample")
+async def inspect_bot_sample_user(
+    request: Request,
+    _admin: AdminUser = Depends(require_super_admin),
+    db: Session = Depends(get_db),
+) -> dict:
+    from app.services.sales_routing import inspect_sample_client
+
+    body = await request.json()
+    sample_email = str(body.get("sample_email") or "").strip()
+    preferred_node_id = int(body.get("node_id") or 0)
+    if not sample_email:
+        raise HTTPException(status_code=400, detail="نام کاربری نمونه را وارد کنید.")
+    info = await inspect_sample_client(db, sample_email, preferred_node_id=preferred_node_id)
+    return {"ok": True, **info}
+
+
+@router.post("/api/bot/locations")
+async def create_bot_location(
+    request: Request,
+    admin: AdminUser = Depends(require_super_admin),
+    db: Session = Depends(get_db),
+) -> dict:
+    from app.models import BotSalesLocation
+    from app.services.sales_routing import (
+        detect_flag_for_country,
+        serialize_location,
+        slugify_location_code,
+        sync_location_samples,
+    )
+
+    body = await request.json()
+    raw_name = str(body.get("name") or "").strip()
+    if not raw_name:
+        raise HTTPException(status_code=400, detail="نام کشور الزامی است.")
+    flag = detect_flag_for_country(raw_name, str(body.get("flag") or ""))
+    clean_name = raw_name[len(flag):].strip() if raw_name.startswith(flag) else raw_name
+    existing_codes = {r[0] for r in db.query(BotSalesLocation.code).all()}
+    loc = BotSalesLocation(
+        code=slugify_location_code(clean_name or raw_name, existing_codes),
+        name=clean_name or raw_name,
+        flag=flag,
+        sort_order=int(body.get("sort_order") or 100),
+        is_active=bool(body.get("is_active", True)),
+        node_id=int(body.get("node_id") or 0),
+        sample_social_email=str(body.get("sample_social_email") or "").strip(),
+        sample_ai_email=str(body.get("sample_ai_email") or "").strip(),
+        sample_both_email=str(body.get("sample_both_email") or "").strip(),
+    )
+    db.add(loc)
+    db.flush()
+    record_audit(
+        db,
+        actor=admin,
+        action="bot_location_create",
+        target_type="location",
+        target_id=loc.id,
+        summary=f"افزودن کشور فروشگاه «{loc.flag} {loc.name}»",
+        request=request,
+    )
+    db.commit()
+    db.refresh(loc)
+    sync_res = await sync_location_samples(db, loc)
+    return {"ok": True, "location": serialize_location(loc), "sync": sync_res}
+
+
+@router.put("/api/bot/locations/{loc_id}")
+async def update_bot_location(
+    loc_id: int,
+    request: Request,
+    admin: AdminUser = Depends(require_super_admin),
+    db: Session = Depends(get_db),
+) -> dict:
+    from app.models import BotSalesLocation
+    from app.services.sales_routing import (
+        detect_flag_for_country,
+        serialize_location,
+        sync_location_samples,
+    )
+
+    loc = db.query(BotSalesLocation).filter(BotSalesLocation.id == loc_id).first()
+    if not loc:
+        raise HTTPException(status_code=404, detail="کشور یافت نشد.")
+
+    body = await request.json()
+    if "name" in body and str(body["name"]).strip():
+        loc.name = str(body["name"]).strip()
+    if "flag" in body:
+        loc.flag = detect_flag_for_country(loc.name, str(body["flag"] or ""))
+    if "sort_order" in body:
+        loc.sort_order = int(body["sort_order"] or 100)
+    if "is_active" in body:
+        loc.is_active = bool(body["is_active"])
+    if "node_id" in body:
+        loc.node_id = int(body["node_id"] or 0)
+    for field_name, ids_field in [
+        ("sample_social_email", "social_inbound_ids"),
+        ("sample_ai_email", "ai_inbound_ids"),
+        ("sample_both_email", "both_inbound_ids"),
+    ]:
+        if field_name in body:
+            val = str(body[field_name] or "").strip()
+            setattr(loc, field_name, val)
+            if not val:
+                setattr(loc, ids_field, "[]")
+
+    record_audit(
+        db,
+        actor=admin,
+        action="bot_location_update",
+        target_type="location",
+        target_id=loc.id,
+        summary=f"ویرایش کشور فروشگاه «{loc.flag} {loc.name}»",
+        request=request,
+    )
+    db.commit()
+    sync_res = await sync_location_samples(db, loc)
+    return {"ok": True, "location": serialize_location(loc), "sync": sync_res}
+
+
+@router.post("/api/bot/locations/{loc_id}/sync")
+async def sync_bot_location(
+    loc_id: int,
+    _admin: AdminUser = Depends(require_super_admin),
+    db: Session = Depends(get_db),
+) -> dict:
+    from app.models import BotSalesLocation
+    from app.services.sales_routing import serialize_location, sync_location_samples
+
+    loc = db.query(BotSalesLocation).filter(BotSalesLocation.id == loc_id).first()
+    if not loc:
+        raise HTTPException(status_code=404, detail="کشور یافت نشد.")
+    sync_res = await sync_location_samples(db, loc)
+    return {"ok": True, "location": serialize_location(loc), "sync": sync_res}
+
+
+@router.patch("/api/bot/locations/{loc_id}/toggle")
+def toggle_bot_location(
+    loc_id: int,
+    _admin: AdminUser = Depends(require_super_admin),
+    db: Session = Depends(get_db),
+) -> dict:
+    from app.models import BotSalesLocation
+
+    loc = db.query(BotSalesLocation).filter(BotSalesLocation.id == loc_id).first()
+    if not loc:
+        raise HTTPException(status_code=404, detail="کشور یافت نشد.")
+    loc.is_active = not loc.is_active
+    db.commit()
+    return {"ok": True, "is_active": loc.is_active}
+
+
+@router.delete("/api/bot/locations/{loc_id}")
+def delete_bot_location(
+    loc_id: int,
+    _admin: AdminUser = Depends(require_super_admin),
+    db: Session = Depends(get_db),
+) -> dict:
+    from app.models import BotSalesLocation
+
+    loc = db.query(BotSalesLocation).filter(BotSalesLocation.id == loc_id).first()
+    if not loc:
+        raise HTTPException(status_code=404, detail="کشور یافت نشد.")
+    db.delete(loc)
+    db.commit()
+    return {"ok": True}
+
 

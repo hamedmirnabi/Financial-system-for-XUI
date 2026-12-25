@@ -10,7 +10,7 @@
   <link href="https://fonts.googleapis.com/css2?family=Vazirmatn:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
   <script src="https://cdn.jsdelivr.net/npm/qrcodejs@1.0.0/qrcode.min.js"></script>
   <script src="https://unpkg.com/lucide@0.468.0/dist/umd/lucide.min.js"></script>
-  <link rel="stylesheet" href="/static/miniapp.css?v=1" />
+  <link rel="stylesheet" href="/static/miniapp.css?v=2" />
 </head>
 <body>
   <div id="ma-toast" class="ma-toast hidden"></div>
@@ -59,13 +59,43 @@
           <button type="button" id="ma-btn-test" class="ma-btn ma-btn-glass">دریافت تست</button>
         </div>
 
-        <!-- Category Filter Pills -->
-        <div class="ma-cats-wrap">
-          <div id="ma-cat-pills" class="ma-cat-pills"></div>
+        <!-- Step Progress Indicator (shown when countries exist) -->
+        <div id="ma-stepper" class="ma-stepper hidden">
+          <button type="button" class="ma-step-pill" data-step="1"><span class="ma-step-num">۱</span>کشور</button>
+          <span class="ma-step-sep">‹</span>
+          <button type="button" class="ma-step-pill" data-step="2"><span class="ma-step-num">۲</span>نوع اکانت</button>
+          <span class="ma-step-sep">‹</span>
+          <button type="button" class="ma-step-pill" data-step="3"><span class="ma-step-num">۳</span>پلن</button>
         </div>
 
-        <!-- Plans Grid -->
-        <div id="ma-plans-list" class="ma-plans-list"></div>
+        <!-- Step 1: Select Country -->
+        <div id="ma-step-country" class="ma-step-view hidden">
+          <div class="ma-section-head">
+            <h2>🌍 کشور مورد نظر را انتخاب کنید</h2>
+          </div>
+          <div id="ma-locations-grid" class="ma-locations-grid"></div>
+        </div>
+
+        <!-- Step 2: Select Service Mode -->
+        <div id="ma-step-mode" class="ma-step-view hidden">
+          <div class="ma-section-head">
+            <h2>🎯 نوع کاربری سرویس را انتخاب کنید</h2>
+            <button type="button" id="ma-back-to-country" class="ma-chip-btn">تغییر کشور</button>
+          </div>
+          <div id="ma-selected-country-chip" class="ma-selection-summary"></div>
+          <div id="ma-modes-grid" class="ma-modes-grid"></div>
+        </div>
+
+        <!-- Step 3: Select Category & Plan -->
+        <div id="ma-step-plans" class="ma-step-view">
+          <div id="ma-plans-breadcrumb" class="ma-selection-summary hidden"></div>
+          <!-- Category Filter Pills -->
+          <div class="ma-cats-wrap">
+            <div id="ma-cat-pills" class="ma-cat-pills"></div>
+          </div>
+          <!-- Plans Grid -->
+          <div id="ma-plans-list" class="ma-plans-list"></div>
+        </div>
       </section>
 
       <!-- TAB 2: My Services -->
@@ -234,6 +264,6 @@
     </div>
   </div>
 
-  <script src="/static/miniapp.js?v=2"></script>
+  <script src="/static/miniapp.js?v=3"></script>
 </body>
 </html>

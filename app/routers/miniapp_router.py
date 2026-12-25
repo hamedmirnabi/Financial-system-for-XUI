@@ -120,11 +120,19 @@ def miniapp_bootstrap(
     tg_user, bot_user = auth
     chat_id = str(bot_user.tg_chat_id)
     cfg = get_notification_config(db)
-    bot_grp = ensure_bot_plans_group(db)
+    from app.models import SERVICE_MODE_ICONS, SERVICE_MODES, BotSalesLocation
+    from app.services.sales_routing import (
+        ensure_bot_mode_groups,
+        location_display_name,
+        mode_display_label,
+    )
+
+    mode_groups = ensure_bot_mode_groups(db)
+    gid_to_mode = {g.id: mk for mk, g in mode_groups.items()}
 
     plans = (
         db.query(Plan)
-        .filter(Plan.group_id == bot_grp.id, Plan.is_active.is_(True))
+        .filter(Plan.group_id.in_(list(gid_to_mode.keys())), Plan.is_active.is_(True))
         .order_by(Plan.price.asc(), Plan.id.asc())
         .all()
     )
@@ -134,10 +142,14 @@ def miniapp_bootstrap(
     for p in plans:
         cat = infer_plan_category(p.duration_days, p.traffic_gb, p.category)
         cat_counts[cat] = cat_counts.get(cat, 0) + 1
+        smode = gid_to_mode.get(p.group_id, "both")
         plan_items.append(
             {
                 "id": p.id,
                 "name": p.name,
+                "service_mode": smode,
+                "service_mode_label": mode_display_label(smode),
+                "location_id": p.location_id,
                 "category": cat,
                 "category_label": PLAN_CATEGORY_LABELS.get(cat, cat),
                 "duration_days": p.duration_days,
@@ -150,6 +162,27 @@ def miniapp_bootstrap(
     categories = [
         {"key": k, "label": lbl, "count": cat_counts.get(k, 0)}
         for k, lbl in PLAN_CATEGORIES
+    ]
+
+    locs = (
+        db.query(BotSalesLocation)
+        .filter(BotSalesLocation.is_active.is_(True))
+        .order_by(BotSalesLocation.sort_order.asc(), BotSalesLocation.id.asc())
+        .all()
+    )
+    location_items = [
+        {
+            "id": loc.id,
+            "code": loc.code,
+            "name": loc.name,
+            "flag": loc.flag,
+            "display_name": location_display_name(loc),
+        }
+        for loc in locs
+    ]
+    service_modes = [
+        {"key": mk, "label": mlbl, "icon": SERVICE_MODE_ICONS.get(mk, "🎯")}
+        for mk, mlbl in SERVICE_MODES
     ]
 
     # User's active services
@@ -215,6 +248,9 @@ def miniapp_bootstrap(
             "id": o.id,
             "order_type": o.order_type,
             "target_email": o.target_email,
+            "location_name": o.location_name,
+            "service_mode": o.service_mode,
+            "service_mode_label": mode_display_label(o.service_mode) if o.service_mode else "",
             "plan_name": o.plan_name,
             "base_amount": float(o.base_amount),
             "discount_code": o.discount_code,
@@ -245,6 +281,8 @@ def miniapp_bootstrap(
             "test_days": int(cfg.get("bot_test_days") or 1),
             "test_gb": float(cfg.get("bot_test_gb") or 1.0),
         },
+        "locations": location_items,
+        "service_modes": service_modes,
         "categories": categories,
         "plans": plan_items,
         "services": services,
@@ -289,12 +327,21 @@ async def miniapp_create_order(
     plan_id: int = Form(...),
     order_type: str = Form(default="new"),
     target_email: str = Form(default=""),
+    location_id: int = Form(default=0),
+    service_mode: str = Form(default=""),
     discount_code: str = Form(default=""),
     receipt_text: str = Form(default=""),
     receipt_file: UploadFile | None = File(default=None),
     auth: tuple[dict[str, Any], Any] = Depends(get_miniapp_user),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
+    from app.models import BotSalesLocation
+    from app.services.sales_routing import (
+        get_location_mode_inbounds,
+        location_display_name,
+        mode_display_label,
+    )
+
     _tg_user, bot_user = auth
     chat_id = str(bot_user.tg_chat_id)
     cfg = get_notification_config(db)
@@ -326,11 +373,24 @@ async def miniapp_create_order(
         disc_code_clean = dc.code
         disc_amt = float(amt)
 
+    is_renew = order_type == "renew"
+    loc = db.query(BotSalesLocation).filter(BotSalesLocation.id == location_id).first() if (not is_renew and location_id > 0) else None
+    loc_name = location_display_name(loc) if loc else ""
+    mode_clean = (service_mode or "").strip().lower() if not is_renew else ""
+    if mode_clean not in ("social", "ai", "both"):
+        mode_clean = "both" if loc else ""
+    resolved_inbs = get_location_mode_inbounds(loc, mode_clean or "both") if loc else []
+
     final_amt = max(round(float(plan.price) - disc_amt, 2), 0.0)
     order = BotOrder(
         tg_chat_id=chat_id,
-        order_type="renew" if order_type == "renew" else "new",
-        target_email=target_email.strip() if order_type == "renew" else "",
+        order_type="renew" if is_renew else "new",
+        target_email=target_email.strip() if is_renew else "",
+        location_id=loc.id if loc else None,
+        location_name=loc_name,
+        service_mode=mode_clean,
+        target_node_id=int(loc.node_id or 0) if loc else 0,
+        resolved_inbound_ids=json.dumps(resolved_inbs),
         plan_id=plan.id,
         plan_name=plan.name,
         base_amount=float(plan.price),
@@ -349,11 +409,14 @@ async def miniapp_create_order(
     proxy = (cfg.get("tg_proxy_url") or "").strip()
     if token:
         api = TelegramBotAPI(bot_token=token, proxy_url=proxy)
+        loc_line = f"🌍 کشور: <b>{loc_name}</b>\n" if loc_name else ""
+        mode_line = f"🎯 کاربری: <b>{mode_display_label(mode_clean)}</b>\n" if mode_clean else ""
         admin_caption = (
             f"🛍 <b>سفارش جدید از مینی‌اپ (#{order.id})</b>\n\n"
             f"👤 کاربر: {bot_user.full_name or '—'} (@{bot_user.username or 'ندارد'})\n"
             f"🆔 Chat ID: <code>{chat_id}</code>\n"
             f"📌 نوع: {'تمدید ' + order.target_email if order.order_type == 'renew' else 'خرید اکانت جدید'}\n"
+            f"{loc_line}{mode_line}"
             f"📦 پلن: <b>{order.plan_name}</b>\n"
             f"💰 مبلغ: <b>{fmt_money(order.final_amount, plan.currency)}</b>"
             + (f" (تخفیف: {disc_code_clean})" if disc_code_clean else "")

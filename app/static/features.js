@@ -640,9 +640,133 @@ const BOT_PLAN_CAT_LABELS = {
   "1y": "📅 یک ساله",
 };
 
+window.loadBotLocations = async function loadBotLocations() {
+  const tbody = document.getElementById("bot-locations-table-body");
+  if (!tbody) return;
+  try {
+    const res = await api("/api/bot/locations");
+    const locs = res.locations || [];
+    const suggestions = res.sample_email_suggestions || [];
+
+    const dl = document.getElementById("sample-email-datalist");
+    if (dl) {
+      dl.innerHTML = suggestions.map((em) => `<option value="${esc(em)}"></option>`).join("");
+    }
+
+    const locSelect = document.getElementById("bot-plan-location");
+    if (locSelect) {
+      const prev = locSelect.value || "0";
+      locSelect.innerHTML =
+        `<option value="0">🌐 همه کشورها</option>` +
+        locs.map((l) => `<option value="${l.id}">${esc(l.display_name)}</option>`).join("");
+      locSelect.value = prev;
+    }
+
+    const fmtCell = (sample, ids, metaMode) => {
+      const inbs = metaMode?.inbounds || [];
+      const inbText = inbs.length
+        ? inbs.map((i) => `#${i.id} ${esc(i.remark)}`).join("، ")
+        : (ids && ids.length ? ids.map((i) => `#${i}`).join("، ") : "—");
+      const sampleBadge = sample
+        ? `<code dir="ltr">${esc(sample)}</code>`
+        : `<span class="muted">خودکار / تنظیم‌نشده</span>`;
+      return `<div style="display:flex;flex-direction:column;gap:2px;">${sampleBadge}<small class="muted">${inbText}</small></div>`;
+    };
+
+    tbody.innerHTML = locs.length
+      ? locs
+          .map(
+            (l) => `<tr>
+              <td><strong>${esc(l.display_name)}</strong><br/><small class="muted">نود #${l.node_id || "خودکار"}</small></td>
+              <td>${fmtCell(l.sample_social_email, l.social_inbound_ids, l.resolved_meta?.social)}</td>
+              <td>${fmtCell(l.sample_ai_email, l.ai_inbound_ids, l.resolved_meta?.ai)}</td>
+              <td>${fmtCell(l.sample_both_email, l.both_inbound_ids, l.resolved_meta?.both)}</td>
+              <td><span class="badge ${l.is_active ? "badge-success" : "badge-muted"}">${l.is_active ? "فعال" : "غیرفعال"}</span></td>
+              <td style="display:flex;gap:6px;flex-wrap:wrap;">
+                <button class="btn btn-secondary btn-sm" onclick="syncBotLocation(${l.id})">🔄 رفرش الگو</button>
+                <button class="btn btn-secondary btn-sm" onclick="toggleBotLocation(${l.id})">${l.is_active ? "غیرفعال" : "فعال"}</button>
+                <button class="btn btn-danger btn-sm" onclick="deleteBotLocation(${l.id})">حذف</button>
+              </td>
+            </tr>`
+          )
+          .join("")
+      : `<tr><td colspan="6" class="muted" style="text-align:center">هنوز کشوری تعریف نشده است. اولین کشور (مثلاً آمریکا یا هلند) را اضافه کنید.</td></tr>`;
+    if (typeof window.applyMobileCardLabels === "function") window.applyMobileCardLabels();
+  } catch (err) {
+    tbody.innerHTML = `<tr><td colspan="6" class="muted" style="text-align:center">${esc(err.message)}</td></tr>`;
+  }
+};
+
+window.syncBotLocation = async function syncBotLocation(id) {
+  try {
+    await api(`/api/bot/locations/${id}/sync`, { method: "POST" });
+    toast("الگوی اینباندها از کاربران نمونه 3x-ui بروزرسانی شد.");
+    loadBotLocations();
+  } catch (err) {
+    toast(err.message, "error");
+  }
+};
+
+window.toggleBotLocation = async function toggleBotLocation(id) {
+  try {
+    await api(`/api/bot/locations/${id}/toggle`, { method: "PATCH" });
+    toast("وضعیت کشور تغییر کرد.");
+    loadBotLocations();
+  } catch (err) {
+    toast(err.message, "error");
+  }
+};
+
+window.deleteBotLocation = async function deleteBotLocation(id) {
+  if (!confirm("این کشور از فروشگاه حذف شود؟")) return;
+  try {
+    await api(`/api/bot/locations/${id}`, { method: "DELETE" });
+    toast("کشور حذف شد.");
+    loadBotLocations();
+    loadBotStorePlans();
+  } catch (err) {
+    toast(err.message, "error");
+  }
+};
+
+document.getElementById("btn-add-bot-loc")?.addEventListener("click", async (e) => {
+  const nameEl = document.getElementById("bot-loc-name");
+  const name = (nameEl?.value || "").trim();
+  if (!name) {
+    toast("لطفاً نام کشور را وارد کنید.", "error");
+    return;
+  }
+  const btn = e.currentTarget;
+  btn.disabled = true;
+  try {
+    await api("/api/bot/locations", {
+      method: "POST",
+      body: {
+        name,
+        flag: (document.getElementById("bot-loc-flag")?.value || "").trim(),
+        sample_social_email: (document.getElementById("bot-loc-social")?.value || "").trim(),
+        sample_ai_email: (document.getElementById("bot-loc-ai")?.value || "").trim(),
+        sample_both_email: (document.getElementById("bot-loc-both")?.value || "").trim(),
+      },
+    });
+    if (nameEl) nameEl.value = "";
+    ["bot-loc-flag", "bot-loc-social", "bot-loc-ai", "bot-loc-both"].forEach((id) => {
+      const el = document.getElementById(id);
+      if (el) el.value = "";
+    });
+    toast("کشور ثبت شد و اینباندها از کاربران نمونه خوانده شد.");
+    loadBotLocations();
+  } catch (err) {
+    toast(err.message, "error");
+  } finally {
+    btn.disabled = false;
+  }
+});
+
 window.loadBotStorePlans = async function loadBotStorePlans() {
   const tbody = document.getElementById("bot-plans-table-body");
   if (!tbody) return;
+  loadBotLocations();
   try {
     const res = await api("/api/bot/plans");
     const lbl = document.getElementById("bot-plans-group-label");
@@ -653,9 +777,10 @@ window.loadBotStorePlans = async function loadBotStorePlans() {
           .map(
             (p) => `<tr>
               <td><strong>${esc(p.name)}</strong></td>
+              <td><span class="badge badge-info">${esc(p.service_mode_label || p.group_name || "—")}</span></td>
+              <td><span class="badge badge-secondary">${esc(p.location_name || "همه کشورها")}</span></td>
               <td><span class="badge badge-secondary">${BOT_PLAN_CAT_LABELS[p.category] || esc(p.category || "—")}</span></td>
-              <td class="num">${Number(p.duration_days || 0).toLocaleString("fa-IR")}</td>
-              <td class="num">${Number(p.traffic_gb || 0) > 0 ? `${Number(p.traffic_gb).toLocaleString("fa-IR")} GB` : "نامحدود"}</td>
+              <td class="num">${Number(p.duration_days || 0).toLocaleString("fa-IR")} روز / ${Number(p.traffic_gb || 0) > 0 ? `${Number(p.traffic_gb).toLocaleString("fa-IR")} GB` : "نامحدود"}</td>
               <td class="num">${Number(p.price || 0).toLocaleString("fa-IR")} ${esc(p.currency || "تومان")}</td>
               <td><span class="badge ${p.is_active ? "badge-success" : "badge-muted"}">${p.is_active ? "فعال" : "غیرفعال"}</span></td>
               <td style="display:flex;gap:6px;flex-wrap:wrap;">
@@ -665,10 +790,10 @@ window.loadBotStorePlans = async function loadBotStorePlans() {
             </tr>`
           )
           .join("")
-      : `<tr><td colspan="7" class="muted" style="text-align:center">هنوز پلنی برای فروشگاه ربات تعریف نشده است.</td></tr>`;
+      : `<tr><td colspan="8" class="muted" style="text-align:center">هنوز پلنی برای فروشگاه ربات تعریف نشده است.</td></tr>`;
     if (typeof window.applyMobileCardLabels === "function") window.applyMobileCardLabels();
   } catch (err) {
-    tbody.innerHTML = `<tr><td colspan="7" class="muted" style="text-align:center">${esc(err.message)}</td></tr>`;
+    tbody.innerHTML = `<tr><td colspan="8" class="muted" style="text-align:center">${esc(err.message)}</td></tr>`;
   }
 };
 
@@ -701,10 +826,13 @@ document.getElementById("btn-add-bot-plan")?.addEventListener("click", async () 
     return;
   }
   try {
+    const locVal = Number(document.getElementById("bot-plan-location")?.value || 0);
     await api("/api/bot/plans", {
       method: "POST",
       body: {
         name,
+        service_mode: document.getElementById("bot-plan-mode")?.value || "both",
+        location_id: locVal > 0 ? locVal : null,
         category: document.getElementById("bot-plan-category")?.value || "",
         duration_days: Number(document.getElementById("bot-plan-days")?.value || 30),
         traffic_gb: Number(document.getElementById("bot-plan-gb")?.value || 0),
@@ -712,7 +840,7 @@ document.getElementById("btn-add-bot-plan")?.addEventListener("click", async () 
       },
     });
     if (nameEl) nameEl.value = "";
-    toast("پلن جدید به فروشگاه ربات اضافه شد.");
+    toast("پلن جدید به فروشگاه اضافه شد.");
     loadBotStorePlans();
   } catch (err) {
     toast(err.message, "error");

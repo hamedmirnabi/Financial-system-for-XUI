@@ -109,8 +109,27 @@ def ensure_sqlite_migrations(db_engine) -> None:
             row[1]
             for row in conn.exec_driver_sql("PRAGMA table_info(plans)").fetchall()
         }
-        if plan_cols and "category" not in plan_cols:
-            conn.exec_driver_sql("ALTER TABLE plans ADD COLUMN category VARCHAR(32) NOT NULL DEFAULT ''")
+        if plan_cols:
+            if "category" not in plan_cols:
+                conn.exec_driver_sql("ALTER TABLE plans ADD COLUMN category VARCHAR(32) NOT NULL DEFAULT ''")
+            if "location_id" not in plan_cols:
+                conn.exec_driver_sql("ALTER TABLE plans ADD COLUMN location_id INTEGER")
+
+        order_cols = {
+            row[1]
+            for row in conn.exec_driver_sql("PRAGMA table_info(bot_orders)").fetchall()
+        }
+        if order_cols:
+            order_migrations = [
+                ("location_id", "ALTER TABLE bot_orders ADD COLUMN location_id INTEGER"),
+                ("location_name", "ALTER TABLE bot_orders ADD COLUMN location_name VARCHAR(96) NOT NULL DEFAULT ''"),
+                ("service_mode", "ALTER TABLE bot_orders ADD COLUMN service_mode VARCHAR(24) NOT NULL DEFAULT ''"),
+                ("target_node_id", "ALTER TABLE bot_orders ADD COLUMN target_node_id INTEGER NOT NULL DEFAULT 0"),
+                ("resolved_inbound_ids", "ALTER TABLE bot_orders ADD COLUMN resolved_inbound_ids TEXT NOT NULL DEFAULT '[]'"),
+            ]
+            for col_name, ddl in order_migrations:
+                if col_name not in order_cols:
+                    conn.exec_driver_sql(ddl)
 
 
 def get_db() -> Generator[Session, None, None]:

@@ -85,6 +85,19 @@ def infer_plan_category(duration_days: int, traffic_gb: float, explicit: str = "
     return "1m"
 
 
+SERVICE_MODES: list[tuple[str, str]] = [
+    ("social", "شبکه‌های اجتماعی"),
+    ("ai", "هوش مصنوعی"),
+    ("both", "هر دو (اجتماعی + هوش مصنوعی)"),
+]
+SERVICE_MODE_LABELS: dict[str, str] = dict(SERVICE_MODES)
+SERVICE_MODE_ICONS: dict[str, str] = {
+    "social": "📱",
+    "ai": "🤖",
+    "both": "✨",
+}
+
+
 class Plan(Base):
     __tablename__ = "plans"
 
@@ -96,6 +109,7 @@ class Plan(Base):
     price: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
     currency: Mapped[str] = mapped_column(String(24), default="تومان", nullable=False)
     group_id: Mapped[int | None] = mapped_column(ForeignKey("groups.id", ondelete="SET NULL"), nullable=True, index=True)
+    location_id: Mapped[int | None] = mapped_column(Integer, nullable=True, index=True)  # None = all countries
     reset_traffic_on_renew: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     tolerance_days: Mapped[int] = mapped_column(Integer, default=2, nullable=False)
     tolerance_gb: Mapped[float] = mapped_column(Float, default=1.0, nullable=False)
@@ -338,6 +352,33 @@ class BotSession(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
 
 
+class BotSalesLocation(Base):
+    __tablename__ = "bot_sales_locations"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    code: Mapped[str] = mapped_column(String(32), unique=True, nullable=False, index=True)
+    name: Mapped[str] = mapped_column(String(64), nullable=False)
+    flag: Mapped[str] = mapped_column(String(16), default="🌐", nullable=False)
+    sort_order: Mapped[int] = mapped_column(Integer, default=100, nullable=False)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    node_id: Mapped[int] = mapped_column(Integer, default=0, nullable=False)  # 0 = auto from sample/default
+
+    # 3x-ui sample client usernames for each usage mode
+    sample_social_email: Mapped[str] = mapped_column(String(192), default="", nullable=False)
+    sample_ai_email: Mapped[str] = mapped_column(String(192), default="", nullable=False)
+    sample_both_email: Mapped[str] = mapped_column(String(192), default="", nullable=False)
+
+    # Resolved inbound IDs (JSON list of ints) learned from sample users
+    social_inbound_ids: Mapped[str] = mapped_column(Text, default="[]", nullable=False)
+    ai_inbound_ids: Mapped[str] = mapped_column(Text, default="[]", nullable=False)
+    both_inbound_ids: Mapped[str] = mapped_column(Text, default="[]", nullable=False)
+
+    # Cached metadata (JSON dict: node_id + inbound remarks per mode)
+    resolved_meta_json: Mapped[str] = mapped_column(Text, default="{}", nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+
 class BotOrder(Base):
     __tablename__ = "bot_orders"
 
@@ -345,6 +386,11 @@ class BotOrder(Base):
     tg_chat_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
     order_type: Mapped[str] = mapped_column(String(24), default="new", nullable=False)  # new | renew
     target_email: Mapped[str] = mapped_column(String(192), default="", nullable=False)
+    location_id: Mapped[int | None] = mapped_column(Integer, nullable=True, index=True)
+    location_name: Mapped[str] = mapped_column(String(96), default="", nullable=False)
+    service_mode: Mapped[str] = mapped_column(String(24), default="", nullable=False)  # social | ai | both
+    target_node_id: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    resolved_inbound_ids: Mapped[str] = mapped_column(Text, default="[]", nullable=False)
     plan_id: Mapped[int | None] = mapped_column(ForeignKey("plans.id", ondelete="SET NULL"), nullable=True)
     plan_name: Mapped[str] = mapped_column(String(128), default="", nullable=False)
     base_amount: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)

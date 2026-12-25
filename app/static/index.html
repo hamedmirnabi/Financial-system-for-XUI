@@ -955,16 +955,83 @@
           </div>
         </div>
 
-        <!-- Dedicated Bot Storefront Plans -->
+        <!-- Countries & Sample-User Inbound Routing -->
         <div class="card mb-16">
           <div class="card-header">
-            <h3><i data-lucide="shopping-bag"></i><span>پلن‌های اختصاصی فروشگاه ربات تلگرام (<span id="bot-plans-group-label">BotSales</span>)</span></h3>
+            <h3><i data-lucide="globe"></i><span>کشورها و الگوی تخصیص اینباند (بر اساس کاربر نمونه 3x-ui)</span></h3>
           </div>
           <div class="form-body">
             <p class="muted" style="margin-top:0;margin-bottom:12px;">
-              مشتریان هنگام «خرید سرویس جدید» در ربات، فقط پلن‌های فعال این بخش را می‌بینند (جدا از پلن‌های داخلی و نمایندگان).
+              برای هر کشور (مثل آمریکا، هلند و ...) نام کاربری یک یوزر نمونه در 3x-ui را برای هر حالت (<b>شبکه‌های اجتماعی</b>، <b>هوش مصنوعی</b>، <b>هر دو</b>) وارد کنید تا سیستم به صورت خودکار اینباندهای آن را یاد بگیرد. اگر کاربر نمونه «هر دو» را خالی بگذارید، خودکار از ترکیب Social + AI ساخته می‌شود.
             </p>
-            <div class="grid-4" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:10px;align-items:end;margin-bottom:14px;">
+            <datalist id="sample-email-datalist"></datalist>
+            <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:10px;align-items:end;margin-bottom:14px;">
+              <div class="form-group" style="margin-bottom:0;">
+                <label for="bot-loc-name">نام کشور (مثال: آمریکا)</label>
+                <input id="bot-loc-name" type="text" placeholder="آمریکا / هلند / آلمان" />
+              </div>
+              <div class="form-group" style="margin-bottom:0;">
+                <label for="bot-loc-flag">پرچم (اختیاری - خودکار)</label>
+                <input id="bot-loc-flag" type="text" placeholder="🇺🇸" />
+              </div>
+              <div class="form-group" style="margin-bottom:0;">
+                <label for="bot-loc-social">کاربر نمونه Social</label>
+                <input id="bot-loc-social" type="text" list="sample-email-datalist" dir="ltr" placeholder="sample_us_social" />
+              </div>
+              <div class="form-group" style="margin-bottom:0;">
+                <label for="bot-loc-ai">کاربر نمونه AI</label>
+                <input id="bot-loc-ai" type="text" list="sample-email-datalist" dir="ltr" placeholder="sample_us_ai" />
+              </div>
+              <div class="form-group" style="margin-bottom:0;">
+                <label for="bot-loc-both">کاربر نمونه هر دو (یا خالی=خودکار)</label>
+                <input id="bot-loc-both" type="text" list="sample-email-datalist" dir="ltr" placeholder="sample_us_both" />
+              </div>
+              <div>
+                <button id="btn-add-bot-loc" class="btn btn-primary" style="width:100%;">➕ افزودن کشور و خواندن الگو</button>
+              </div>
+            </div>
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>کشور</th>
+                    <th>📱 شبکه‌های اجتماعی (Social)</th>
+                    <th>🤖 هوش مصنوعی (AI)</th>
+                    <th>✨ هر دو (Both)</th>
+                    <th>وضعیت</th>
+                    <th>عملیات</th>
+                  </tr>
+                </thead>
+                <tbody id="bot-locations-table-body"></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+
+        <!-- Dedicated Bot Storefront Plans (Social / AI / BotSales) -->
+        <div class="card mb-16">
+          <div class="card-header">
+            <h3><i data-lucide="shopping-bag"></i><span>پلن‌های اختصاصی فروشگاه ربات و مینی‌اپ (<span id="bot-plans-group-label">Social / AI / BotSales</span>)</span></h3>
+          </div>
+          <div class="form-body">
+            <p class="muted" style="margin-top:0;margin-bottom:12px;">
+              برای هر نوع اکانت (<b>Social</b>، <b>AI</b> و <b>هر دو / BotSales</b>) می‌توانید پلن‌ها و قیمت‌های جداگانه تعریف کنید (به صورت مشترک برای همه کشورها یا اختصاصی برای یک کشور).
+            </p>
+            <div class="grid-4" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(155px,1fr));gap:10px;align-items:end;margin-bottom:14px;">
+              <div class="form-group" style="margin-bottom:0;">
+                <label for="bot-plan-mode">نوع اکانت (گروه)</label>
+                <select id="bot-plan-mode">
+                  <option value="social">📱 شبکه‌های اجتماعی (Social)</option>
+                  <option value="ai">🤖 هوش مصنوعی (AI)</option>
+                  <option value="both" selected>✨ هر دو (BotSales)</option>
+                </select>
+              </div>
+              <div class="form-group" style="margin-bottom:0;">
+                <label for="bot-plan-location">کشور (اختیاری)</label>
+                <select id="bot-plan-location">
+                  <option value="0">🌐 همه کشورها</option>
+                </select>
+              </div>
               <div class="form-group" style="margin-bottom:0;">
                 <label for="bot-plan-name">نام پلن (نمایش در ربات)</label>
                 <input id="bot-plan-name" type="text" placeholder="مثلاً: یک ماهه 30 گیگ" />
@@ -994,7 +1061,7 @@
                 <input id="bot-plan-price" type="number" min="0" value="120000" />
               </div>
               <div>
-                <button id="btn-add-bot-plan" class="btn btn-primary" style="width:100%;">➕ افزودن پلن ربات</button>
+                <button id="btn-add-bot-plan" class="btn btn-primary" style="width:100%;">➕ افزودن پلن فروشگاه</button>
               </div>
             </div>
             <div class="table-wrap">
@@ -1002,9 +1069,10 @@
                 <thead>
                   <tr>
                     <th>نام پلن</th>
+                    <th>نوع اکانت</th>
+                    <th>کشور</th>
                     <th>دسته‌بندی</th>
-                    <th>مدت (روز)</th>
-                    <th>حجم</th>
+                    <th>مدت / حجم</th>
                     <th>قیمت</th>
                     <th>وضعیت</th>
                     <th>عملیات</th>
@@ -1106,6 +1174,6 @@
   </div>
 
   <script src="/static/app.js?v=19"></script>
-  <script src="/static/features.js?v=24"></script>
+  <script src="/static/features.js?v=25"></script>
 </body>
 </html>

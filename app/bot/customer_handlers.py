@@ -206,9 +206,11 @@ async def fulfill_bot_order(
         )
         return True, f"تمدید «{primary.email}» با موفقیت انجام و به کاربر ارسال شد."
 
-    # New account provisioning
-    node_obj, xui, inbound_ids = await _resolve_target_node_and_inbounds(db, cfg)
-    email = generate_bot_username(sales_group)
+    # New account provisioning (country + service mode routing via sample users)
+    from app.services.sales_routing import mode_display_label, resolve_order_provisioning_target
+
+    node_obj, xui, inbound_ids, target_group_name = await resolve_order_provisioning_target(db, order, cfg)
+    email = generate_bot_username(target_group_name)
     expiry_ms = 0 if days == 0 else -int(days * MS_PER_DAY)  # Start after first connect
     total_bytes = int(round(traffic_gb * BYTES_PER_GB)) if traffic_gb > 0 else 0
 
@@ -219,7 +221,7 @@ async def fulfill_bot_order(
                 inbound_ids=inbound_ids,
                 expiry_time_ms=expiry_ms,
                 total_bytes=total_bytes,
-                group=sales_group,
+                group=target_group_name,
                 tg_id=order.tg_chat_id,
                 enable=True,
             )
@@ -227,7 +229,7 @@ async def fulfill_bot_order(
             return False, f"خطا در ساخت کاربر روی 3x-ui: {exc}"
 
         rules = db.query(GroupRule).all()
-        group_match = _resolve_client_group(db, email, sales_group, rules)
+        group_match = _resolve_client_group(db, email, target_group_name, rules)
         saved_snaps: list[ClientSnapshot] = []
         primary_uuid = email
         primary_inbound = inbound_ids[0]
@@ -246,6 +248,11 @@ async def fulfill_bot_order(
             snap.node_id = node_obj.id
             snap.tg_chat_id = order.tg_chat_id
             saved_snaps.append(snap)
+
+        extra_meta = ""
+        if order.location_name or order.service_mode:
+            parts = [p for p in [order.location_name, mode_display_label(order.service_mode) if order.service_mode else ""] if p]
+            extra_meta = f" — {' | '.join(parts)}"
 
         tx = Transaction(
             node_id=node_obj.id,
@@ -266,7 +273,7 @@ async def fulfill_bot_order(
             review_status="confirmed",
             discount_code=order.discount_code,
             discount_amount=order.discount_amount,
-            note=f"فروش خودکار ربات تلگرام (سفارش #{order.id})",
+            note=f"فروش خودکار ربات تلگرام (سفارش #{order.id}){extra_meta}",
             created_at=now_dt,
             approved_at=now_dt,
         )
@@ -275,6 +282,8 @@ async def fulfill_bot_order(
         order.status = "approved"
         order.created_email = email
         order.transaction_id = tx.id
+        order.target_node_id = node_obj.id
+        order.resolved_inbound_ids = json.dumps(inbound_ids)
         order.decided_at = now_dt
         if order.discount_code:
             dc = db.query(DiscountCode).filter(DiscountCode.code == order.discount_code).first()
@@ -288,7 +297,7 @@ async def fulfill_bot_order(
             action="bot_order_approve",
             target_type="order",
             target_id=order.id,
-            summary=f"تأیید سفارش #{order.id} و ساخت اکانت «{email}» ({fmt_money(order.final_amount, currency)})",
+            summary=f"تأیید سفارش #{order.id} و ساخت اکانت «{email}» ({fmt_money(order.final_amount, currency)}){extra_meta}",
         )
         db.commit()
 
@@ -312,8 +321,10 @@ async def fulfill_bot_order(
         traffic_gb=traffic_gb,
         sub_url=sub_url,
         portal_url=portal_url,
+        location_name=order.location_name,
+        service_mode=order.service_mode,
     )
-    return True, f"اکانت «{email}» ساخته شد و لینک + QR کد برای مشتری ارسال گردید."
+    return True, f"اکانت «{email}» با اینباندهای {inbound_ids} ساخته شد و لینک + QR کد برای مشتری ارسال گردید."
 
 
 async def _send_account_with_qr(api: TelegramBotAPI, chat_id: str, caption: str, sub_url: str) -> None:
@@ -338,13 +349,21 @@ async def _deliver_new_order_message(
     traffic_gb: float,
     sub_url: str,
     portal_url: str,
+    location_name: str = "",
+    service_mode: str = "",
 ) -> None:
+    from app.services.sales_routing import mode_display_label
+
     gb_str = f"{int(traffic_gb) if float(traffic_gb).is_integer() else traffic_gb} GB" if traffic_gb else "نامحدود"
     lines = [
         f"🎉 <b>سفارش #{order_id} تأیید شد و سرویس شما آماده است!</b>\n",
         f"👤 نام کاربری: <code>{email}</code>",
-        f"📦 پلن: <b>{plan_name}</b> ({days} روز | {gb_str})",
     ]
+    if location_name:
+        lines.append(f"🌍 کشور: <b>{location_name}</b>")
+    if service_mode:
+        lines.append(f"🎯 نوع سرویس: <b>{mode_display_label(service_mode)}</b>")
+    lines.append(f"📦 پلن: <b>{plan_name}</b> ({days} روز | {gb_str})")
     if sub_url:
         lines.append(f"\n🔗 <b>لینک اتصال (Subscription):</b>\n<code>{sub_url}</code>")
     if portal_url:
@@ -352,6 +371,75 @@ async def _deliver_new_order_message(
     lines.append("\n📷 کد QR بالا را در برنامه VPN اسکن کنید یا لینک را کپی نمایید.")
     lines.append("برای مشاهده راهنمای اتصال، دکمه «📖 راهنمای اتصال» را بزنید.")
     await _send_account_with_qr(api, chat_id, "\n".join(lines), sub_url)
+
+
+async def show_locations_menu(
+    db: Session,
+    api: TelegramBotAPI,
+    chat_id: str,
+    *,
+    edit_msg_id: int | None = None,
+) -> None:
+    """Step 1 of new purchase: let customer choose country/location (falls back to plans if no locations configured)."""
+    from app.models import BotSalesLocation
+    from app.services.sales_routing import location_display_name
+
+    locs = (
+        db.query(BotSalesLocation)
+        .filter(BotSalesLocation.is_active.is_(True))
+        .order_by(BotSalesLocation.sort_order.asc(), BotSalesLocation.id.asc())
+        .all()
+    )
+    if not locs:
+        await show_plans_menu(db, api, chat_id, order_type="new", edit_msg_id=edit_msg_id)
+        return
+
+    btns = [(location_display_name(loc), f"buy_loc:{loc.id}") for loc in locs]
+    rows = [btns[i : i + 2] for i in range(0, len(btns), 2)]
+    title = (
+        "🛒 <b>خرید سرویس جدید (مرحله ۱ از ۳)</b>\n\n"
+        "🌍 لطفاً <b>کشور / لوکیشن</b> مورد نظر خود را انتخاب کنید:"
+    )
+    if edit_msg_id:
+        await api.edit_message_text(chat_id, edit_msg_id, title, reply_markup=inline_kb(rows))
+    else:
+        await api.send_message(chat_id, title, reply_markup=inline_kb(rows))
+
+
+async def show_service_modes_menu(
+    db: Session,
+    api: TelegramBotAPI,
+    chat_id: str,
+    location_id: int,
+    *,
+    edit_msg_id: int | None = None,
+) -> None:
+    """Step 2 of new purchase: choose Social, AI, or Both for the selected country."""
+    from app.models import SERVICE_MODE_ICONS, SERVICE_MODES, BotSalesLocation
+    from app.services.sales_routing import location_display_name
+
+    loc = db.query(BotSalesLocation).filter(BotSalesLocation.id == location_id).first()
+    if not loc:
+        await show_locations_menu(db, api, chat_id, edit_msg_id=edit_msg_id)
+        return
+
+    set_session(db, chat_id, "cust_buy_ctx", {"location_id": loc.id, "service_mode": ""})
+    loc_lbl = location_display_name(loc)
+    rows: list[list[tuple[str, str]]] = []
+    for mode_key, mode_lbl in SERVICE_MODES:
+        icon = SERVICE_MODE_ICONS.get(mode_key, "🎯")
+        rows.append([(f"{icon} {mode_lbl}", f"buy_mode:{loc.id}:{mode_key}")])
+    rows.append([("🔙 بازگشت به انتخاب کشور", "buy_locs_back")])
+
+    title = (
+        f"🛒 <b>خرید سرویس جدید (مرحله ۲ از ۳)</b>\n"
+        f"🌍 کشور انتخاب‌شده: <b>{loc_lbl}</b>\n\n"
+        f"🎯 سرویس را برای چه کاربری نیاز دارید؟"
+    )
+    if edit_msg_id:
+        await api.edit_message_text(chat_id, edit_msg_id, title, reply_markup=inline_kb(rows))
+    else:
+        await api.send_message(chat_id, title, reply_markup=inline_kb(rows))
 
 
 async def show_plans_menu(
@@ -362,22 +450,50 @@ async def show_plans_menu(
     order_type: str = "new",
     target_email: str = "",
     category: str = "",
+    location_id: int | None = None,
+    service_mode: str = "",
     edit_msg_id: int | None = None,
 ) -> None:
-    from app.models import PLAN_CATEGORIES, PLAN_CATEGORY_LABELS, infer_plan_category
-
-    bot_grp = ensure_bot_plans_group(db)
-    plans = (
-        db.query(Plan)
-        .filter(Plan.group_id == bot_grp.id, Plan.is_active.is_(True))
-        .order_by(Plan.price.asc())
-        .all()
+    from app.models import PLAN_CATEGORIES, PLAN_CATEGORY_LABELS, BotSalesLocation, infer_plan_category
+    from app.services.sales_routing import (
+        get_plans_for_location_and_mode,
+        location_display_name,
+        mode_display_label,
     )
+
+    if order_type == "new" and (location_id or service_mode):
+        plans = get_plans_for_location_and_mode(db, location_id, service_mode or "both", active_only=True)
+    else:
+        bot_grp = ensure_bot_plans_group(db)
+        plans = (
+            db.query(Plan)
+            .filter(Plan.group_id == bot_grp.id, Plan.is_active.is_(True))
+            .order_by(Plan.price.asc())
+            .all()
+        )
+
+    loc = db.query(BotSalesLocation).filter(BotSalesLocation.id == location_id).first() if location_id else None
+    header_meta = ""
+    if loc or service_mode:
+        parts = []
+        if loc:
+            parts.append(f"🌍 کشور: <b>{location_display_name(loc)}</b>")
+        if service_mode:
+            parts.append(f"🎯 کاربری: <b>{mode_display_label(service_mode)}</b>")
+        header_meta = "\n" + " | ".join(parts)
+
     if not plans:
-        await api.send_message(chat_id, "در حال حاضر هیچ پلن فعالی در فروشگاه ربات تعریف نشده است.")
+        back_rows: list[list[tuple[str, str]]] = []
+        if order_type == "new" and location_id:
+            back_rows.append([("🔙 بازگشت به نوع کاربری", f"buy_loc:{location_id}")])
+        msg_txt = f"⚠️ در حال حاضر پلن فعالی برای این انتخاب تعریف نشده است.{header_meta}"
+        if edit_msg_id:
+            await api.edit_message_text(chat_id, edit_msg_id, msg_txt, reply_markup=inline_kb(back_rows) if back_rows else None)
+        else:
+            await api.send_message(chat_id, msg_txt, reply_markup=inline_kb(back_rows) if back_rows else None)
         return
 
-    # Step 1: Show categories menu
+    # Step 3a: Show categories menu
     if not category:
         counts: dict[str, int] = {}
         for p in plans:
@@ -394,10 +510,12 @@ async def show_plans_menu(
         rows: list[list[tuple[str, str]]] = [
             cat_buttons[i : i + 2] for i in range(0, len(cat_buttons), 2)
         ]
+        if order_type == "new" and location_id:
+            rows.append([("🔙 بازگشت به نوع کاربری", f"buy_loc:{location_id}")])
         title = (
             f"🔄 <b>تمدید سرویس {target_email}</b>\nلطفاً ابتدا دسته‌بندی پلن را انتخاب کنید:"
             if order_type == "renew"
-            else "🛒 <b>خرید سرویس جدید</b>\nلطفاً ابتدا دسته‌بندی مورد نظر را انتخاب کنید:"
+            else f"🛒 <b>خرید سرویس جدید{' (مرحله ۳ از ۳)' if loc else ''}</b>{header_meta}\n\n📂 دسته‌بندی پلن را انتخاب کنید:"
         )
         if edit_msg_id:
             await api.edit_message_text(chat_id, edit_msg_id, title, reply_markup=inline_kb(rows))
@@ -405,7 +523,7 @@ async def show_plans_menu(
             await api.send_message(chat_id, title, reply_markup=inline_kb(rows))
         return
 
-    # Step 2: Show plans inside the selected category
+    # Step 3b: Show plans inside the selected category
     cat_label = PLAN_CATEGORY_LABELS.get(category, category)
     cat_plans = [
         p for p in plans if infer_plan_category(p.duration_days, p.traffic_gb, p.category) == category
@@ -417,12 +535,12 @@ async def show_plans_menu(
     rows.append([("🔙 بازگشت به دسته‌بندی‌ها", f"buy_cats_back:{order_type}:{target_email}")])
 
     if not cat_plans:
-        title = f"📂 <b>دسته «{cat_label}»</b>\n\nدر حال حاضر پلن فعالی در این دسته‌بندی تعریف نشده است."
+        title = f"📂 <b>دسته «{cat_label}»</b>{header_meta}\n\nدر حال حاضر پلن فعالی در این دسته‌بندی تعریف نشده است."
     else:
         title = (
             f"🔄 <b>تمدید سرویس {target_email} — دسته {cat_label}</b>\nپلن مورد نظر را انتخاب کنید:"
             if order_type == "renew"
-            else f"🛒 <b>پلن‌های دسته «{cat_label}»</b>\nپلن مورد نظر خود را انتخاب کنید:"
+            else f"🛒 <b>پلن‌های دسته «{cat_label}»</b>{header_meta}\n\nپلن مورد نظر خود را انتخاب کنید:"
         )
     if edit_msg_id:
         await api.edit_message_text(chat_id, edit_msg_id, title, reply_markup=inline_kb(rows))
@@ -440,7 +558,16 @@ async def _send_checkout_card(
     target_email: str = "",
     discount_code: str = "",
     discount_amount: float = 0.0,
+    location_id: int | None = None,
+    service_mode: str = "",
 ) -> None:
+    from app.models import BotSalesLocation
+    from app.services.sales_routing import (
+        get_location_mode_inbounds,
+        location_display_name,
+        mode_display_label,
+    )
+
     cfg = get_notification_config(db)
     card_num = (cfg.get("bot_card_number") or "").strip()
     card_holder = (cfg.get("bot_card_holder") or "").strip()
@@ -448,11 +575,21 @@ async def _send_checkout_card(
         await api.send_message(chat_id, "⚠️ شماره کارت هنوز توسط مدیر تنظیم نشده است. لطفاً با پشتیبانی تماس بگیرید.")
         return
 
+    loc = db.query(BotSalesLocation).filter(BotSalesLocation.id == location_id).first() if (order_type == "new" and location_id) else None
+    loc_name = location_display_name(loc) if loc else ""
+    mode_clean = (service_mode or "").strip().lower() if order_type == "new" else ""
+    resolved_inbs = get_location_mode_inbounds(loc, mode_clean or "both") if loc else []
+
     final_amt = max(round(float(plan.price) - float(discount_amount), 2), 0.0)
     order = BotOrder(
         tg_chat_id=str(chat_id),
         order_type=order_type,
         target_email=target_email,
+        location_id=loc.id if loc else None,
+        location_name=loc_name,
+        service_mode=mode_clean,
+        target_node_id=int(loc.node_id or 0) if loc else 0,
+        resolved_inbound_ids=json.dumps(resolved_inbs),
         plan_id=plan.id,
         plan_name=plan.name,
         base_amount=float(plan.price),
@@ -467,9 +604,15 @@ async def _send_checkout_card(
 
     set_session(db, chat_id, "cust_await_receipt", {"order_id": order.id})
 
+    meta_lines = ""
+    if loc_name:
+        meta_lines += f"🌍 کشور: <b>{loc_name}</b>\n"
+    if mode_clean:
+        meta_lines += f"🎯 نوع اکانت: <b>{mode_display_label(mode_clean)}</b>\n"
     disc_line = f"🎟 تخفیف ({discount_code}): -{fmt_money(discount_amount, plan.currency)}\n" if discount_amount > 0 else ""
     text = (
         f"🧾 <b>پیش‌فاکتور سفارش #{order.id}</b>\n\n"
+        f"{meta_lines}"
         f"📦 پلن: <b>{plan.name}</b>\n"
         f"{disc_line}"
         f"💰 مبلغ قابل پرداخت: <b>{fmt_money(final_amt, plan.currency)}</b>\n\n"
@@ -549,6 +692,8 @@ async def handle_customer_message(db: Session, api: TelegramBotAPI, msg: dict[st
                     reply_markup=inline_kb([[("💳 ادامه بدون تخفیف", f"buy_checkout:{plan.id}:{sdata.get('order_type','new')}:{sdata.get('target_email','')}")]]),
                 )
                 return True
+            loc_id = sdata.get("location_id")
+            srv_mode = sdata.get("service_mode", "")
             clear_session(db, chat_id)
             await _send_checkout_card(
                 db,
@@ -559,6 +704,8 @@ async def handle_customer_message(db: Session, api: TelegramBotAPI, msg: dict[st
                 target_email=sdata.get("target_email", ""),
                 discount_code=dc.code if dc else "",
                 discount_amount=disc_amt,
+                location_id=int(loc_id) if loc_id else None,
+                service_mode=str(srv_mode or ""),
             )
             return True
 
@@ -585,11 +732,16 @@ async def handle_customer_message(db: Session, api: TelegramBotAPI, msg: dict[st
         )
 
         # Notify all admins with Approve / Reject inline buttons
+        from app.services.sales_routing import mode_display_label
+
+        loc_line = f"🌍 کشور: <b>{order.location_name}</b>\n" if order.location_name else ""
+        mode_line = f"🎯 کاربری: <b>{mode_display_label(order.service_mode)}</b>\n" if order.service_mode else ""
         admin_caption = (
             f"🔔 <b>سفارش جدید منتظر تأیید (#{order.id})</b>\n\n"
             f"👤 کاربر: {bot_user.full_name or '—'} (@{bot_user.username or 'ندارد'})\n"
             f"🆔 Chat ID: <code>{chat_id}</code>\n"
             f"📌 نوع: {'تمدید ' + order.target_email if order.order_type == 'renew' else 'خرید اکانت جدید'}\n"
+            f"{loc_line}{mode_line}"
             f"📦 پلن: <b>{order.plan_name}</b>\n"
             f"💰 مبلغ: <b>{fmt_money(order.final_amount)}</b>\n"
             f"📝 توضیح/پیگیری: {ref_text or '—'}"
@@ -610,7 +762,8 @@ async def handle_customer_message(db: Session, api: TelegramBotAPI, msg: dict[st
     if text == "🛒 خرید سرویس جدید":
         if not await check_force_join(db, api, chat_id):
             return True
-        await show_plans_menu(db, api, chat_id, order_type="new")
+        clear_session(db, chat_id)
+        await show_locations_menu(db, api, chat_id)
         return True
 
     if text == "📦 سرویس‌های من":
@@ -763,9 +916,45 @@ async def handle_customer_callback(db: Session, api: TelegramBotAPI, cb: dict[st
             )
         return True
 
+    def _get_buy_ctx() -> tuple[int | None, str]:
+        _st, _sd = get_session(db, chat_id)
+        lid = _sd.get("location_id")
+        smode = str(_sd.get("service_mode") or "").strip().lower()
+        return (int(lid) if lid else None), smode
+
+    if data == "buy_locs_back":
+        await api.answer_callback_query(cb_id)
+        clear_session(db, chat_id)
+        await show_locations_menu(db, api, chat_id, edit_msg_id=msg.get("message_id"))
+        return True
+
+    if data.startswith("buy_loc:"):
+        await api.answer_callback_query(cb_id)
+        loc_id = int(data.split(":", 1)[1])
+        await show_service_modes_menu(db, api, chat_id, loc_id, edit_msg_id=msg.get("message_id"))
+        return True
+
+    if data.startswith("buy_mode:"):
+        await api.answer_callback_query(cb_id)
+        parts = data.split(":", 2)
+        loc_id = int(parts[1])
+        srv_mode = parts[2] if len(parts) > 2 else "both"
+        set_session(db, chat_id, "cust_buy_ctx", {"location_id": loc_id, "service_mode": srv_mode})
+        await show_plans_menu(
+            db,
+            api,
+            chat_id,
+            order_type="new",
+            location_id=loc_id,
+            service_mode=srv_mode,
+            edit_msg_id=msg.get("message_id"),
+        )
+        return True
+
     if data.startswith("cust_renew:"):
         await api.answer_callback_query(cb_id)
         email = data.split(":", 1)[1]
+        clear_session(db, chat_id)
         await show_plans_menu(db, api, chat_id, order_type="renew", target_email=email)
         return True
 
@@ -775,6 +964,7 @@ async def handle_customer_callback(db: Session, api: TelegramBotAPI, cb: dict[st
         cat_key = parts[1]
         order_type = parts[2] if len(parts) > 2 else "new"
         target_email = parts[3] if len(parts) > 3 else ""
+        loc_id, srv_mode = _get_buy_ctx() if order_type == "new" else (None, "")
         await show_plans_menu(
             db,
             api,
@@ -782,6 +972,8 @@ async def handle_customer_callback(db: Session, api: TelegramBotAPI, cb: dict[st
             order_type=order_type,
             target_email=target_email,
             category=cat_key,
+            location_id=loc_id,
+            service_mode=srv_mode,
             edit_msg_id=msg.get("message_id"),
         )
         return True
@@ -791,6 +983,7 @@ async def handle_customer_callback(db: Session, api: TelegramBotAPI, cb: dict[st
         parts = data.split(":", 2)
         order_type = parts[1] if len(parts) > 1 else "new"
         target_email = parts[2] if len(parts) > 2 else ""
+        loc_id, srv_mode = _get_buy_ctx() if order_type == "new" else (None, "")
         await show_plans_menu(
             db,
             api,
@@ -798,6 +991,8 @@ async def handle_customer_callback(db: Session, api: TelegramBotAPI, cb: dict[st
             order_type=order_type,
             target_email=target_email,
             category="",
+            location_id=loc_id,
+            service_mode=srv_mode,
             edit_msg_id=msg.get("message_id"),
         )
         return True
@@ -812,10 +1007,21 @@ async def handle_customer_callback(db: Session, api: TelegramBotAPI, cb: dict[st
         if not plan:
             await api.send_message(chat_id, "پلن انتخاب‌شده یافت نشد.")
             return True
+        loc_id, srv_mode = _get_buy_ctx() if order_type == "new" else (None, "")
+        from app.models import BotSalesLocation
+        from app.services.sales_routing import location_display_name, mode_display_label
+
+        loc = db.query(BotSalesLocation).filter(BotSalesLocation.id == loc_id).first() if loc_id else None
+        meta_lines = ""
+        if loc:
+            meta_lines += f"🌍 کشور: <b>{location_display_name(loc)}</b>\n"
+        if srv_mode:
+            meta_lines += f"🎯 نوع اکانت: <b>{mode_display_label(srv_mode)}</b>\n"
         gb_lbl = f"{plan.traffic_gb} GB" if plan.traffic_gb > 0 else "نامحدود"
         await api.send_message(
             chat_id,
             (
+                f"{meta_lines}"
                 f"📦 <b>{plan.name}</b>\n"
                 f"⏳ مدت: <b>{plan.duration_days} روز</b>\n"
                 f"📊 حجم: <b>{gb_lbl}</b>\n"
@@ -834,14 +1040,18 @@ async def handle_customer_callback(db: Session, api: TelegramBotAPI, cb: dict[st
     if data.startswith("buy_discount:"):
         await api.answer_callback_query(cb_id)
         parts = data.split(":", 3)
+        order_type = parts[2] if len(parts) > 2 else "new"
+        loc_id, srv_mode = _get_buy_ctx() if order_type == "new" else (None, "")
         set_session(
             db,
             chat_id,
             "cust_await_discount",
             {
                 "plan_id": int(parts[1]),
-                "order_type": parts[2] if len(parts) > 2 else "new",
+                "order_type": order_type,
                 "target_email": parts[3] if len(parts) > 3 else "",
+                "location_id": loc_id,
+                "service_mode": srv_mode,
             },
         )
         await api.send_message(chat_id, "🎟 لطفاً <b>کد تخفیف</b> خود را ارسال کنید:")
@@ -854,13 +1064,17 @@ async def handle_customer_callback(db: Session, api: TelegramBotAPI, cb: dict[st
         if not plan:
             await api.send_message(chat_id, "پلن یافت نشد.")
             return True
+        order_type = parts[2] if len(parts) > 2 else "new"
+        loc_id, srv_mode = _get_buy_ctx() if order_type == "new" else (None, "")
         await _send_checkout_card(
             db,
             api,
             chat_id,
             plan,
-            order_type=parts[2] if len(parts) > 2 else "new",
+            order_type=order_type,
             target_email=parts[3] if len(parts) > 3 else "",
+            location_id=loc_id,
+            service_mode=srv_mode,
         )
         return True
 

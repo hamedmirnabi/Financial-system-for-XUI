@@ -768,3 +768,169 @@ html, body {
   color: var(--muted);
   font-size: 0.88rem;
 }
+
+/* ─── 3-Step Storefront: Country -> Service Mode -> Plans ─── */
+.ma-stepper {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 8px 10px;
+  margin-bottom: 14px;
+  background: var(--ma-surface);
+  border: 1px solid var(--ma-border);
+  border-radius: 14px;
+}
+.ma-step-pill {
+  flex: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 7px 8px;
+  border-radius: 10px;
+  border: none;
+  background: transparent;
+  color: var(--ma-muted);
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.2s ease;
+}
+.ma-step-pill.active {
+  background: var(--ma-accent);
+  color: #fff;
+  box-shadow: 0 4px 12px rgba(15, 118, 110, 0.28);
+}
+.ma-step-pill.done {
+  color: var(--ma-accent);
+  background: rgba(15, 118, 110, 0.12);
+}
+.ma-step-num {
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 11px;
+  background: rgba(255, 255, 255, 0.2);
+}
+.ma-step-sep {
+  color: var(--ma-muted);
+  font-size: 14px;
+  opacity: 0.6;
+}
+.ma-locations-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+.ma-location-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 18px 12px;
+  background: var(--ma-surface);
+  border: 1.5px solid var(--ma-border);
+  border-radius: 16px;
+  cursor: pointer;
+  transition: transform 0.16s ease, border-color 0.2s ease, box-shadow 0.2s ease;
+  text-align: center;
+}
+.ma-location-card:active {
+  transform: scale(0.97);
+}
+.ma-location-card.selected,
+.ma-location-card:hover {
+  border-color: var(--ma-accent);
+  box-shadow: 0 6px 18px rgba(15, 118, 110, 0.16);
+}
+.ma-location-flag {
+  font-size: 30px;
+  line-height: 1;
+}
+.ma-location-name {
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--ma-text);
+}
+.ma-modes-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.ma-mode-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 16px 14px;
+  background: var(--ma-surface);
+  border: 1.5px solid var(--ma-border);
+  border-radius: 16px;
+  cursor: pointer;
+  transition: transform 0.16s ease, border-color 0.2s ease, box-shadow 0.2s ease;
+}
+.ma-mode-card:active {
+  transform: scale(0.98);
+}
+.ma-mode-card:hover {
+  border-color: var(--ma-accent);
+  box-shadow: 0 6px 18px rgba(15, 118, 110, 0.16);
+}
+.ma-mode-left {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.ma-mode-icon {
+  width: 42px;
+  height: 42px;
+  border-radius: 12px;
+  background: rgba(15, 118, 110, 0.12);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 20px;
+  flex-shrink: 0;
+}
+.ma-mode-title {
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--ma-text);
+}
+.ma-mode-desc {
+  font-size: 11.5px;
+  color: var(--ma-muted);
+  margin-top: 2px;
+}
+.ma-selection-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 10px 12px;
+  margin-bottom: 12px;
+  border-radius: 12px;
+  background: rgba(15, 118, 110, 0.1);
+  border: 1px solid rgba(15, 118, 110, 0.24);
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ma-text);
+}
+.ma-chip-btn {
+  padding: 5px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--ma-border);
+  background: var(--ma-surface);
+  color: var(--ma-text);
+  font-family: inherit;
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+}

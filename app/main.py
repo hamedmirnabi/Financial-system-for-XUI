@@ -92,6 +92,9 @@ async def lifespan(_app: FastAPI):
     try:
         seed_initial_data(db)
         ensure_default_node(db)
+        from app.services.sales_routing import ensure_bot_mode_groups
+
+        ensure_bot_mode_groups(db)
     finally:
         db.close()
 

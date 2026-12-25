@@ -59,8 +59,8 @@ def _admin_menu_kb() -> dict[str, Any]:
     return inline_kb([
         [("📊 داشبورد، سود و هزینه", "adm_dash"), ("💳 بدهکاران و سفارش‌ها", "adm_finance_hub")],
         [("👥 کاربران و تمدید", "adm_clients"), ("🏷 پلن‌ها و تخفیف", "adm_plans")],
-        [("🤝 نمایندگان و کیف پول", "adm_resellers"), ("🖥 سرورهای 3x-ui", "adm_nodes")],
-        [("⚙️ تنظیمات فروشگاه و بکاپ", "adm_store")],
+        [("🌍 کشورها و الگوهای اینباند", "adm_locations"), ("🖥 سرورهای 3x-ui", "adm_nodes")],
+        [("🤝 نمایندگان و کیف پول", "adm_resellers"), ("⚙️ تنظیمات فروشگاه و بکاپ", "adm_store")],
     ])
 
 
@@ -375,32 +375,40 @@ async def _show_client_detail(db: Session, api: TelegramBotAPI, chat_id: str, em
 # ─────────────────────────── 4. Plans & Discount Codes ───────────────────────────
 
 async def _show_plans_admin(db: Session, api: TelegramBotAPI, chat_id: str, edit_msg_id: int | None = None) -> None:
-    from app.models import PLAN_CATEGORY_LABELS, infer_plan_category
+    from app.models import PLAN_CATEGORY_LABELS, BotSalesLocation, infer_plan_category
+    from app.services.sales_routing import ensure_bot_mode_groups, location_display_name, mode_display_label
 
-    grp = ensure_bot_plans_group(db)
+    mode_groups = ensure_bot_mode_groups(db)
+    group_id_to_mode = {g.id: mk for mk, g in mode_groups.items()}
+    loc_map = {
+        loc.id: location_display_name(loc)
+        for loc in db.query(BotSalesLocation).all()
+    }
     plans = (
         db.query(Plan)
-        .filter(Plan.group_id == grp.id)
-        .order_by(Plan.is_active.desc(), Plan.price.asc(), Plan.id.asc())
+        .filter(Plan.group_id.in_(list(group_id_to_mode.keys())))
+        .order_by(Plan.group_id.asc(), Plan.is_active.desc(), Plan.price.asc(), Plan.id.asc())
         .all()
     )
     dcs = db.query(DiscountCode).order_by(DiscountCode.id.desc()).limit(8).all()
 
     lines = [
-        f"🏷 <b>پلن‌های فروشگاه ربات ({grp.name}) و کدهای تخفیف</b>\n",
-        "<i>فقط پلن‌های گروه اختصاصی ربات در اینجا نمایش داده می‌شوند:</i>\n",
+        "🏷 <b>پلن‌های فروشگاه (Social / AI / BotSales) و تخفیف‌ها</b>\n",
     ]
     rows: list[list[tuple[str, str]]] = [
-        [("➕ پلن جدید فروشگاه ربات", "adm_bot_plan_new"), ("🎟 کد تخفیف جدید", "adm_dc_new")],
+        [("➕ پلن جدید فروشگاه", "adm_bot_plan_new"), ("🎟 کد تخفیف جدید", "adm_dc_new")],
     ]
     if not plans:
         lines.append("هنوز پلنی برای فروشگاه ربات تعریف نشده است.")
     else:
-        for p in plans:
+        for p in plans[:25]:
             st = "🟢" if p.is_active else "⚪"
             cat_key = infer_plan_category(p.duration_days, p.traffic_gb, p.category)
             cat_lbl = PLAN_CATEGORY_LABELS.get(cat_key, cat_key)
-            lines.append(f"{st} <b>{p.name}</b> [{cat_lbl}] — <b>{fmt_money(p.price, p.currency)}</b>")
+            mk = group_id_to_mode.get(p.group_id, "both")
+            mode_lbl = mode_display_label(mk)
+            loc_badge = f" | {loc_map.get(p.location_id, '')}" if p.location_id and p.location_id in loc_map else ""
+            lines.append(f"{st} <b>{p.name}</b> ({mode_lbl}{loc_badge} • {cat_lbl}) — <b>{fmt_money(p.price, p.currency)}</b>")
             rows.append([
                 (f"{'🔴 غیرفعال' if p.is_active else '🟢 فعال'} «{p.name[:16]}»", f"adm_bplan_tog:{p.id}"),
                 ("🗑 حذف", f"adm_bplan_del:{p.id}"),
@@ -422,6 +430,104 @@ async def _show_plans_admin(db: Session, api: TelegramBotAPI, chat_id: str, edit
 
 async def _show_bot_plans_admin(db: Session, api: TelegramBotAPI, chat_id: str, edit_msg_id: int | None = None) -> None:
     await _show_plans_admin(db, api, chat_id, edit_msg_id=edit_msg_id)
+
+
+# ─────────────────────────── 4b. Countries & Sample-User Inbound Routing ───────────────────────────
+
+async def _show_locations_admin(db: Session, api: TelegramBotAPI, chat_id: str, edit_msg_id: int | None = None) -> None:
+    from app.models import BotSalesLocation
+    from app.services.sales_routing import get_location_mode_inbounds, location_display_name
+
+    locs = (
+        db.query(BotSalesLocation)
+        .order_by(BotSalesLocation.sort_order.asc(), BotSalesLocation.id.asc())
+        .all()
+    )
+    lines = [
+        "🌍 <b>مدیریت کشورها و الگوهای اینباند (از روی کاربر نمونه 3x-ui)</b>\n",
+        "<i>برای هر کشور می‌توانید کاربر نمونه Social، AI و هر دو را مشخص کنید تا API اینباندها را خودکار تشخیص دهد:</i>\n",
+    ]
+    rows: list[list[tuple[str, str]]] = [
+        [("➕ افزودن کشور جدید", "adm_loc_new")],
+    ]
+    if not locs:
+        lines.append("هنوز کشوری تعریف نشده است. روی «➕ افزودن کشور جدید» بزنید.")
+    else:
+        for loc in locs:
+            st = "🟢" if loc.is_active else "⚪"
+            soc_ids = get_location_mode_inbounds(loc, "social")
+            ai_ids = get_location_mode_inbounds(loc, "ai")
+            both_ids = get_location_mode_inbounds(loc, "both")
+            lines.append(
+                f"{st} <b>{location_display_name(loc)}</b>\n"
+                f"   📱 Social: <code>{loc.sample_social_email or '—'}</code> → {soc_ids or '—'}\n"
+                f"   🤖 AI: <code>{loc.sample_ai_email or '—'}</code> → {ai_ids or '—'}\n"
+                f"   ✨ هر دو: <code>{loc.sample_both_email or 'خودکار'}</code> → {both_ids or '—'}"
+            )
+            rows.append([
+                (f"⚙️ مدیریت {location_display_name(loc)}", f"adm_loc_view:{loc.id}"),
+                ("🔄 همگام‌سازی", f"adm_loc_sync:{loc.id}"),
+            ])
+
+    rows.append([("🔙 بازگشت به پنل مدیریت", "adm_menu")])
+    text = "\n".join(lines)
+    if edit_msg_id:
+        await api.edit_message_text(chat_id, edit_msg_id, text, reply_markup=inline_kb(rows))
+    else:
+        await api.send_message(chat_id, text, reply_markup=inline_kb(rows))
+
+
+async def _show_location_detail(
+    db: Session,
+    api: TelegramBotAPI,
+    chat_id: str,
+    loc_id: int,
+    edit_msg_id: int | None = None,
+) -> None:
+    from app.models import BotSalesLocation
+    from app.services.sales_routing import get_location_mode_inbounds, location_display_name
+
+    loc = db.query(BotSalesLocation).filter(BotSalesLocation.id == loc_id).first()
+    if not loc:
+        await _show_locations_admin(db, api, chat_id, edit_msg_id=edit_msg_id)
+        return
+
+    try:
+        meta = json.loads(loc.resolved_meta_json or "{}")
+    except Exception:
+        meta = {}
+
+    def _fmt_mode(mk: str, sample_email: str) -> str:
+        ids = get_location_mode_inbounds(loc, mk)
+        inbs = (meta.get(mk) or {}).get("inbounds") or []
+        if inbs:
+            rem_str = "، ".join(f"#{i['id']} ({i['remark']})" for i in inbs)
+        elif ids:
+            rem_str = ", ".join(f"#{i}" for i in ids)
+        else:
+            rem_str = "تنظیم نشده"
+        return f"نمونه: <code>{sample_email or ('خودکار' if mk == 'both' else '—')}</code>\n   اینباندها: {rem_str}"
+
+    text = (
+        f"🌍 <b>جزئیات کشور {location_display_name(loc)}</b>\n"
+        f"وضعیت: <b>{'🟢 فعال' if loc.is_active else '🔴 غیرفعال'}</b> | نود 3x-ui: <b>#{loc.node_id or 'خودکار'}</b>\n\n"
+        f"📱 <b>شبکه‌های اجتماعی (Social):</b>\n   {_fmt_mode('social', loc.sample_social_email)}\n\n"
+        f"🤖 <b>هوش مصنوعی (AI):</b>\n   {_fmt_mode('ai', loc.sample_ai_email)}\n\n"
+        f"✨ <b>هر دو (Social + AI):</b>\n   {_fmt_mode('both', loc.sample_both_email)}"
+    )
+    kb = inline_kb([
+        [("✏️ نمونه Social", f"adm_loc_edit:{loc.id}:social"), ("✏️ نمونه AI", f"adm_loc_edit:{loc.id}:ai")],
+        [("✏️ نمونه هر دو (Both)", f"adm_loc_edit:{loc.id}:both"), ("🔄 رفرش از 3x-ui", f"adm_loc_sync:{loc.id}")],
+        [
+            ("🔴 غیرفعال کردن" if loc.is_active else "🟢 فعال کردن", f"adm_loc_tog:{loc.id}"),
+            ("🗑 حذف کشور", f"adm_loc_del:{loc.id}"),
+        ],
+        [("🔙 بازگشت به لیست کشورها", "adm_locations")],
+    ])
+    if edit_msg_id:
+        await api.edit_message_text(chat_id, edit_msg_id, text, reply_markup=kb)
+    else:
+        await api.send_message(chat_id, text, reply_markup=kb)
 
 
 # ─────────────────────────── 5. Resellers & Allowed Inbounds ───────────────────────────
@@ -874,35 +980,155 @@ async def handle_admin_callback(db: Session, api: TelegramBotAPI, callback: dict
         return True
 
     if data == "adm_bot_plan_new":
-        from app.models import PLAN_CATEGORIES
+        from app.models import SERVICE_MODE_ICONS, SERVICE_MODES
 
-        btns = [
-            (f"{'♾️' if k == 'unlimited' else '📅'} {lbl}", f"adm_bp_cat:{k}")
-            for k, lbl in PLAN_CATEGORIES
+        rows = [
+            [(f"{SERVICE_MODE_ICONS.get(mk, '🎯')} {mlbl}", f"adm_bp_mode:{mk}")]
+            for mk, mlbl in SERVICE_MODES
         ]
-        rows = [btns[i : i + 2] for i in range(0, len(btns), 2)]
         rows.append([("🔙 بازگشت", "adm_plans")])
         await api.edit_message_text(
             chat_id,
             msg_id,
-            "🛒 <b>تعریف پلن اختصاصی فروشگاه ربات (مرحله ۱ از ۲)</b>\n\nابتدا دسته‌بندی پلن را انتخاب کنید:",
+            "🛒 <b>تعریف پلن فروشگاه (مرحله ۱ از ۴)</b>\n\nابتدا <b>نوع اکانت / گروه پلن</b> را انتخاب کنید:",
+            reply_markup=inline_kb(rows),
+        )
+        return True
+
+    if data.startswith("adm_bp_mode:"):
+        from app.models import BotSalesLocation
+        from app.services.sales_routing import location_display_name, mode_display_label
+
+        mode_key = data.split(":", 1)[1]
+        locs = (
+            db.query(BotSalesLocation)
+            .filter(BotSalesLocation.is_active.is_(True))
+            .order_by(BotSalesLocation.sort_order.asc(), BotSalesLocation.id.asc())
+            .all()
+        )
+        rows = [[("🌐 همه کشورها (مشترک)", f"adm_bp_loc:{mode_key}:0")]]
+        loc_btns = [(location_display_name(loc), f"adm_bp_loc:{mode_key}:{loc.id}") for loc in locs]
+        for i in range(0, len(loc_btns), 2):
+            rows.append(loc_btns[i : i + 2])
+        rows.append([("🔙 بازگشت", "adm_bot_plan_new")])
+        await api.edit_message_text(
+            chat_id,
+            msg_id,
+            f"🛒 <b>تعریف پلن ({mode_display_label(mode_key)}) — مرحله ۲ از ۴</b>\n\nاین پلن برای کدام کشور باشد؟",
+            reply_markup=inline_kb(rows),
+        )
+        return True
+
+    if data.startswith("adm_bp_loc:"):
+        from app.models import PLAN_CATEGORIES
+        from app.services.sales_routing import mode_display_label
+
+        parts = data.split(":", 2)
+        mode_key = parts[1]
+        loc_id = int(parts[2]) if len(parts) > 2 and parts[2].isdigit() else 0
+        btns = [
+            (f"{'♾️' if k == 'unlimited' else '📅'} {lbl}", f"adm_bp_cat:{mode_key}:{loc_id}:{k}")
+            for k, lbl in PLAN_CATEGORIES
+        ]
+        rows = [btns[i : i + 2] for i in range(0, len(btns), 2)]
+        rows.append([("🔙 بازگشت", f"adm_bp_mode:{mode_key}")])
+        await api.edit_message_text(
+            chat_id,
+            msg_id,
+            f"🛒 <b>تعریف پلن ({mode_display_label(mode_key)}) — مرحله ۳ از ۴</b>\n\nدسته‌بندی پلن را انتخاب کنید:",
             reply_markup=inline_kb(rows),
         )
         return True
 
     if data.startswith("adm_bp_cat:"):
         from app.models import PLAN_CATEGORY_LABELS
+        from app.services.sales_routing import mode_display_label
 
-        cat_key = data.split(":", 1)[1]
+        parts = data.split(":", 3)
+        if len(parts) == 4:
+            mode_key, loc_id, cat_key = parts[1], int(parts[2] or 0), parts[3]
+        else:
+            mode_key, loc_id, cat_key = "both", 0, parts[1]
         cat_lbl = PLAN_CATEGORY_LABELS.get(cat_key, cat_key)
-        set_session(db, chat_id, "adm_bot_plan_new", {"category": cat_key})
+        set_session(db, chat_id, "adm_bot_plan_new", {"service_mode": mode_key, "location_id": loc_id, "category": cat_key})
         await api.send_message(
             chat_id,
-            f"🛒 <b>تعریف پلن در دسته «{cat_lbl}» (مرحله ۲ از ۲)</b>\n\n"
+            f"🛒 <b>تعریف پلن ({mode_display_label(mode_key)} • {cat_lbl}) — مرحله ۴ از ۴</b>\n\n"
             "اطلاعات پلن را در یک خط با <code>|</code> ارسال کنید:\n"
             "<code>نام پلن | روز | حجمGB | قیمت</code>\n\n"
             "مثال:\n<code>یک ماهه 30 گیگ | 30 | 30 | 250000</code>",
         )
+        return True
+
+    # Countries & Sample-User Inbound Routing
+    if data == "adm_locations":
+        clear_session(db, chat_id)
+        await _show_locations_admin(db, api, chat_id, edit_msg_id=msg_id)
+        return True
+
+    if data == "adm_loc_new":
+        set_session(db, chat_id, "adm_loc_name", {})
+        await api.send_message(
+            chat_id,
+            "🌍 <b>افزودن کشور جدید (مرحله ۱ از ۴)</b>\n\n"
+            "نام کشور را وارد کنید (پرچم به صورت خودکار تشخیص داده می‌شود یا می‌توانید خودتان بزنید):\n"
+            "مثال: <code>آمریکا</code> یا <code>🇳🇱 هلند</code>\n\n"
+            "<i>برای لغو، «انصراف» بفرستید.</i>",
+        )
+        return True
+
+    if data.startswith("adm_loc_view:"):
+        loc_id = int(data.split(":", 1)[1])
+        await _show_location_detail(db, api, chat_id, loc_id, edit_msg_id=msg_id)
+        return True
+
+    if data.startswith("adm_loc_sync:"):
+        from app.models import BotSalesLocation
+        from app.services.sales_routing import sync_location_samples
+
+        loc_id = int(data.split(":", 1)[1])
+        loc = db.query(BotSalesLocation).filter(BotSalesLocation.id == loc_id).first()
+        if loc:
+            await sync_location_samples(db, loc)
+            await api.send_message(chat_id, f"🔄 الگوهای کشور <b>{loc.flag} {loc.name}</b> از 3x-ui بروزرسانی شد.")
+            await _show_location_detail(db, api, chat_id, loc_id)
+        return True
+
+    if data.startswith("adm_loc_edit:"):
+        from app.services.sales_routing import mode_display_label
+
+        parts = data.split(":", 2)
+        loc_id = int(parts[1])
+        mk = parts[2]
+        set_session(db, chat_id, "adm_loc_edit_sample", {"loc_id": loc_id, "mode": mk})
+        extra_hint = "\nیا <code>auto</code> بفرستید تا خودکار از ترکیب Social + AI ساخته شود." if mk == "both" else ""
+        await api.send_message(
+            chat_id,
+            f"✏️ <b>ویرایش کاربر نمونه برای {mode_display_label(mk)}</b>\n\n"
+            f"نام کاربری (email) یک یوزر نمونه موجود در 3x-ui را ارسال کنید (یا <code>-</code> برای پاک کردن):{extra_hint}",
+        )
+        return True
+
+    if data.startswith("adm_loc_tog:"):
+        from app.models import BotSalesLocation
+
+        loc_id = int(data.split(":", 1)[1])
+        loc = db.query(BotSalesLocation).filter(BotSalesLocation.id == loc_id).first()
+        if loc:
+            loc.is_active = not loc.is_active
+            db.commit()
+        await _show_location_detail(db, api, chat_id, loc_id, edit_msg_id=msg_id)
+        return True
+
+    if data.startswith("adm_loc_del:"):
+        from app.models import BotSalesLocation
+
+        loc_id = int(data.split(":", 1)[1])
+        loc = db.query(BotSalesLocation).filter(BotSalesLocation.id == loc_id).first()
+        if loc:
+            db.delete(loc)
+            db.commit()
+        await _show_locations_admin(db, api, chat_id, edit_msg_id=msg_id)
         return True
 
     if data.startswith("adm_bplan_tog:"):
@@ -1417,7 +1643,7 @@ async def handle_admin_message(db: Session, api: TelegramBotAPI, message: dict[s
         )
         return True
 
-    # Bot Storefront Plan creation FSM
+    # Bot Storefront Plan creation FSM (supports Social / AI / BotSales + optional country)
     if state == "adm_bot_plan_new":
         parts = [p.strip() for p in text.split("|")]
         if len(parts) < 4:
@@ -1429,8 +1655,11 @@ async def handle_admin_message(db: Session, api: TelegramBotAPI, message: dict[s
             await api.send_message(chat_id, "⚠️ روز، حجم و قیمت باید عدد باشند.")
             return True
         from app.models import infer_plan_category
+        from app.services.sales_routing import get_group_for_mode, mode_display_label
 
-        grp = ensure_bot_plans_group(db)
+        srv_mode = str(sdata.get("service_mode") or "both").strip().lower()
+        loc_id = int(sdata.get("location_id") or 0) or None
+        grp = get_group_for_mode(db, srv_mode)
         cat = infer_plan_category(days, gb, str(sdata.get("category") or ""))
         db.add(
             Plan(
@@ -1441,14 +1670,143 @@ async def handle_admin_message(db: Session, api: TelegramBotAPI, message: dict[s
                 price=price,
                 currency=get_settings().default_currency,
                 group_id=grp.id,
+                location_id=loc_id,
                 reset_traffic_on_renew=True,
                 is_active=True,
             )
         )
         db.commit()
         clear_session(db, chat_id)
-        await api.send_message(chat_id, f"✅ پلن فروشگاه ربات <b>{name}</b> ({fmt_money(price)}) ایجاد شد.")
+        await api.send_message(
+            chat_id,
+            f"✅ پلن <b>{name}</b> ({mode_display_label(srv_mode)} • گروه <code>{grp.name}</code>) با قیمت <b>{fmt_money(price)}</b> ایجاد شد.",
+        )
         await _show_bot_plans_admin(db, api, chat_id)
+        return True
+
+    # Country + 3 Sample Users Wizard FSM
+    if state == "adm_loc_name":
+        from app.services.sales_routing import detect_flag_for_country
+
+        raw_name = text.strip()
+        if not raw_name:
+            await api.send_message(chat_id, "⚠️ نام کشور نمی‌تواند خالی باشد:")
+            return True
+        flag = detect_flag_for_country(raw_name)
+        clean_name = raw_name[len(flag):].strip() if raw_name.startswith(flag) else raw_name
+        set_session(db, chat_id, "adm_loc_social", {"name": clean_name or raw_name, "flag": flag})
+        await api.send_message(
+            chat_id,
+            f"🌍 کشور: <b>{flag} {clean_name or raw_name}</b>\n\n"
+            "📱 <b>مرحله ۲ از ۴ — کاربر نمونه شبکه‌های اجتماعی (Social):</b>\n"
+            "نام کاربری (email) یک یوزر نمونه در 3x-ui که اینباندهای Social این کشور را دارد ارسال کنید\n"
+            "(یا <code>-</code> بفرستید برای رد کردن):",
+        )
+        return True
+
+    if state == "adm_loc_social":
+        from app.services.sales_routing import inspect_sample_client
+
+        raw = text.strip()
+        sample_soc = "" if raw in ("-", "ندارد", "skip") else raw
+        info_txt = ""
+        if sample_soc:
+            res = await inspect_sample_client(db, sample_soc)
+            if res["found"]:
+                rem = "، ".join(f"#{i['id']} ({i['remark']})" for i in res["inbounds"])
+                info_txt = f"✅ الگوی <code>{res['email']}</code> شناسایی شد: {rem}\n\n"
+            else:
+                info_txt = f"⚠️ کاربر <code>{sample_soc}</code> فعلاً در 3x-ui پیدا نشد (ذخیره شد؛ بعداً با همگام‌سازی خوانده می‌شود).\n\n"
+        sdata["sample_social_email"] = sample_soc
+        set_session(db, chat_id, "adm_loc_ai", sdata)
+        await api.send_message(
+            chat_id,
+            f"{info_txt}🤖 <b>مرحله ۳ از ۴ — کاربر نمونه هوش مصنوعی (AI):</b>\n"
+            "نام کاربری (email) یک یوزر نمونه در 3x-ui که اینباندهای AI این کشور را دارد ارسال کنید\n"
+            "(یا <code>-</code> بفرستید برای رد کردن):",
+        )
+        return True
+
+    if state == "adm_loc_ai":
+        from app.services.sales_routing import inspect_sample_client
+
+        raw = text.strip()
+        sample_ai = "" if raw in ("-", "ندارد", "skip") else raw
+        info_txt = ""
+        if sample_ai:
+            res = await inspect_sample_client(db, sample_ai)
+            if res["found"]:
+                rem = "، ".join(f"#{i['id']} ({i['remark']})" for i in res["inbounds"])
+                info_txt = f"✅ الگوی <code>{res['email']}</code> شناسایی شد: {rem}\n\n"
+            else:
+                info_txt = f"⚠️ کاربر <code>{sample_ai}</code> فعلاً در 3x-ui پیدا نشد (ذخیره شد؛ بعداً قابل همگام‌سازی است).\n\n"
+        sdata["sample_ai_email"] = sample_ai
+        set_session(db, chat_id, "adm_loc_both", sdata)
+        await api.send_message(
+            chat_id,
+            f"{info_txt}✨ <b>مرحله ۴ از ۴ — کاربر نمونه هر دو (Social + AI):</b>\n"
+            "نام کاربری (email) یک یوزر نمونه در 3x-ui برای حالت «هر دو» ارسال کنید\n"
+            "(یا <code>auto</code> بفرستید تا خودکار از ترکیب اینباندهای Social و AI ساخته شود):",
+        )
+        return True
+
+    if state == "adm_loc_both":
+        from app.models import BotSalesLocation
+        from app.services.sales_routing import slugify_location_code, sync_location_samples
+
+        raw = text.strip()
+        sample_both = "" if raw.lower() in ("-", "auto", "خودکار", "ندارد", "skip") else raw
+        existing_codes = {r[0] for r in db.query(BotSalesLocation.code).all()}
+        loc_name = str(sdata.get("name") or "کشور")
+        loc_flag = str(sdata.get("flag") or "🌐")
+        loc = BotSalesLocation(
+            code=slugify_location_code(loc_name, existing_codes),
+            name=loc_name,
+            flag=loc_flag,
+            is_active=True,
+            sample_social_email=str(sdata.get("sample_social_email") or ""),
+            sample_ai_email=str(sdata.get("sample_ai_email") or ""),
+            sample_both_email=sample_both,
+        )
+        db.add(loc)
+        db.commit()
+        db.refresh(loc)
+        await sync_location_samples(db, loc)
+        clear_session(db, chat_id)
+        await api.send_message(chat_id, f"✅ کشور <b>{loc.flag} {loc.name}</b> با موفقیت ثبت و الگوهای اینباند آن استخراج شد!")
+        await _show_location_detail(db, api, chat_id, loc.id)
+        return True
+
+    if state == "adm_loc_edit_sample":
+        from app.models import BotSalesLocation
+        from app.services.sales_routing import sync_location_samples
+
+        loc_id = int(sdata.get("loc_id") or 0)
+        mk = str(sdata.get("mode") or "both")
+        loc = db.query(BotSalesLocation).filter(BotSalesLocation.id == loc_id).first()
+        if not loc:
+            clear_session(db, chat_id)
+            await _show_locations_admin(db, api, chat_id)
+            return True
+        raw = text.strip()
+        val = "" if raw.lower() in ("-", "auto", "خودکار", "ندارد", "clear") else raw
+        if mk == "social":
+            loc.sample_social_email = val
+            if not val:
+                loc.social_inbound_ids = "[]"
+        elif mk == "ai":
+            loc.sample_ai_email = val
+            if not val:
+                loc.ai_inbound_ids = "[]"
+        else:
+            loc.sample_both_email = val
+            if not val:
+                loc.both_inbound_ids = "[]"
+        db.commit()
+        await sync_location_samples(db, loc)
+        clear_session(db, chat_id)
+        await api.send_message(chat_id, f"✅ کاربر نمونه ذخیره و الگوهای کشور <b>{loc.flag} {loc.name}</b> بروزرسانی شد.")
+        await _show_location_detail(db, api, chat_id, loc.id)
         return True
 
     # Plan creation FSM
